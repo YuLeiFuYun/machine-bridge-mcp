@@ -163,19 +163,19 @@
     "test:platform-unit": "node --test tests/privacy-test.mjs tests/release-impact-test.mjs tests/worker-deployment-test.mjs tests/relay-connection-test.mjs tests/process-lock-test.mjs tests/service-lifecycle-test.mjs tests/service-environment-test.mjs tests/macos-trust-broker-test.mjs tests/macos-native-build-test.mjs tests/agent-context-test.mjs tests/atomic-fs-test.mjs tests/ssh-key-test.mjs"
   },
   "dependencies": {
-    "@babel/parser": "8.1.3",
+    "@babel/parser": "8.1.5",
     "https-proxy-agent": "9.1.0",
     "proxy-from-env": "2.1.0",
-    "ws": "8.23.0"
+    "ws": "8.23.1"
   },
   "devDependencies": {
     "@types/node": "26.6.6",
-    "cf": "1.0.0-rc.2",
-    "eslint": "10.15.0",
-    "fast-check": "4.10.3",
-    "globals": "17.14.0",
+    "cf": "1.0.0-rc.9",
+    "eslint": "10.16.0",
+    "fast-check": "4.11.0",
+    "globals": "17.15.0",
     "typescript": "7.0.2",
-    "wrangler": "4.166.0"
+    "wrangler": "4.171.1"
   },
   "keywords": [
     "mcp",
