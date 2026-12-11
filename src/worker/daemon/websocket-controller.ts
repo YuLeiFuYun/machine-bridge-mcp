@@ -7,13 +7,13 @@ import { sanitizeDaemonRelayDiagnostics } from "./relay-diagnostics.ts";
 import { DaemonRegistry } from "./registry.ts";
 import { beginDaemonResumeReconciliation } from "./ready-messages.ts";
 import { sanitizeDaemonInstanceId, type DaemonAttachment } from "./channel.ts";
-import { WorkerObservability } from "../room/observability.ts";
-import { PendingCallRegistry } from "../room/pending-calls.ts";
-import { sanitizeDaemonPolicy, sanitizeDaemonTools } from "../room/policy.ts";
+import { WorkerObservability } from "../core/observability.ts";
+import { PendingCallRegistry } from "./pending-calls.ts";
+import { sanitizeDaemonPolicy, sanitizeDaemonTools } from "../core/policy.ts";
 import { randomToken } from "../oauth/state.ts";
 import type { WorkerSocketDisconnectInput } from "./continuity-evidence.ts";
-import { workerErrorClass } from "../room/http.ts";
-import { closeWebSocketQuietly, daemonErrorCloseCode, isObjectRecord, rejectDaemonMessage, sendWebSocketQuietly, trySendWebSocket } from "../room/websocket-protocol.ts";
+import { workerErrorClass } from "../core/http.ts";
+import { closeWebSocketQuietly, daemonErrorCloseCode, isObjectRecord, rejectDaemonMessage, sendWebSocketQuietly, trySendWebSocket } from "../core/websocket-protocol.ts";
 
 const MAX_DAEMON_MESSAGE_BYTES = 8 * 1024 * 1024;
 
@@ -79,25 +79,29 @@ export class DaemonWebSocketController {
     await this.options.expireOverdueCalls();
     const size = typeof message === "string" ? new TextEncoder().encode(message).byteLength : message.byteLength;
     if (size > MAX_DAEMON_MESSAGE_BYTES) {
-      closeWebSocketQuietly(ws, 1009, "message too large");
+      if (this.isAuthenticatedSocket(ws)) {
+        await this.invalidateDaemonSocket(ws, "daemon message too large", "message too large", "daemon_message_too_large", true, 1009);
+      } else closeWebSocketQuietly(ws, 1009, "message too large");
       return;
     }
     let text: string;
     try {
       text = typeof message === "string" ? message : new TextDecoder("utf-8", { fatal: true }).decode(message);
     } catch {
-      closeWebSocketQuietly(ws, 1007, "invalid UTF-8");
+      if (this.isAuthenticatedSocket(ws)) {
+        await this.invalidateDaemonSocket(ws, "daemon sent invalid UTF-8", "invalid UTF-8", "invalid_utf8", true, 1007);
+      } else closeWebSocketQuietly(ws, 1007, "invalid UTF-8");
       return;
     }
     let parsed: unknown;
     try {
       parsed = JSON.parse(text);
     } catch {
-      rejectDaemonMessage(ws, "invalid_json", 1007, "invalid JSON");
+      await this.rejectOrInvalidate(ws, "invalid_json", 1007, "invalid JSON");
       return;
     }
     if (!isObjectRecord(parsed)) {
-      rejectDaemonMessage(ws, "invalid_message", 1002, "daemon message must be an object");
+      await this.rejectOrInvalidate(ws, "invalid_message", 1002, "daemon message must be an object");
       return;
     }
     const body = parsed;
@@ -145,9 +149,10 @@ export class DaemonWebSocketController {
       beginDrain: (channel) => this.options.registry.beginDrain(channel),
     });
     if (!handled.ok) {
-      this.options.observability.socketProtocolError(handled.errorCode ?? "unknown_message_type");
-      rejectDaemonMessage(ws, handled.errorCode ?? "unknown_message_type", 1002,
-        handled.errorMessage ?? "invalid daemon message");
+      const code = handled.errorCode ?? "unknown_message_type";
+      const reason = handled.errorMessage ?? "invalid daemon message";
+      this.options.observability.socketProtocolError(code);
+      await this.invalidateDaemonSocket(ws, reason, reason, code, true, 1002);
       return;
     }
     await this.options.scheduleAlarm();
@@ -190,10 +195,11 @@ export class DaemonWebSocketController {
   }
   async invalidateDaemonSocket(
     ws: WebSocket, message: string, closeReason: string, errorCode = "daemon_liveness_timeout", scheduleAlarm = true,
+    closeCode = daemonErrorCloseCode(errorCode),
   ): Promise<void> {
     const cleanup = this.cleanupDaemonSocket(ws, message);
     sendWebSocketQuietly(ws, { type: "error", error: errorCode });
-    closeWebSocketQuietly(ws, daemonErrorCloseCode(errorCode), closeReason);
+    closeWebSocketQuietly(ws, closeCode, closeReason);
     if (cleanup) {
       await cleanup.task;
       if (scheduleAlarm) await this.options.scheduleAlarm();
@@ -201,7 +207,7 @@ export class DaemonWebSocketController {
   }
   private async handleHello(ws: WebSocket, body: Record<string, unknown>, socketAttachment: DaemonAttachment): Promise<void> {
     if (socketAttachment.role !== "candidate") {
-      rejectDaemonMessage(ws, "duplicate_hello", 1002, "duplicate daemon hello");
+      await this.rejectOrInvalidate(ws, "duplicate_hello", 1002, "duplicate daemon hello");
       return;
     }
     if (!isFreshDaemonCandidate(socketAttachment.connectedAt)) {
@@ -275,14 +281,14 @@ export class DaemonWebSocketController {
   }
   private async handleProbeResult(ws: WebSocket, body: Record<string, unknown>, socketAttachment: DaemonAttachment): Promise<void> {
     if (body.type !== "relay_probe_result" || typeof body.id !== "string" || body.id !== socketAttachment.probeId) {
-      rejectDaemonMessage(ws, "invalid_relay_probe_result", 1002, "invalid daemon readiness result");
+      await this.rejectOrInvalidate(ws, "invalid_relay_probe_result", 1002, "invalid daemon readiness result");
       return;
     }
     const queuedRevocations = await authorityRevocations(this.options.storage);
     const readyAt = new Date().toISOString();
     const readyAttachment = this.options.registry.promote(ws, readyAt);
     if (!readyAttachment) {
-      rejectDaemonMessage(ws, "invalid_relay_readiness_state", 1002, "invalid daemon readiness state");
+      await this.rejectOrInvalidate(ws, "invalid_relay_readiness_state", 1002, "invalid daemon readiness state");
       return;
     }
     const daemonInstanceId = readyAttachment.instanceId ?? "";
@@ -293,9 +299,10 @@ export class DaemonWebSocketController {
       return;
     }
     const previousSockets = this.options.registry.readyRoleSockets().filter((socket) => socket !== ws);
-    const previousHttpChannels = this.options.registry.httpReadyChannels();
+    const previousReadyHttpChannels = this.options.registry.httpReadyChannels();
+    const previousHttpChannels = [...new Set([...previousReadyHttpChannels, ...this.options.registry.httpCandidates()])];
     const fallbackSocket = previousSockets.find((socket) => this.options.registry.readyAttachment(socket)?.instanceId === daemonInstanceId);
-    const fallbackHttp = previousHttpChannels.find((channel) => this.options.registry.readyAttachment(channel)?.instanceId === daemonInstanceId);
+    const fallbackHttp = previousReadyHttpChannels.find((channel) => this.options.registry.readyAttachment(channel)?.instanceId === daemonInstanceId);
     const reboundCallIds = this.options.pending.rebindInstance(daemonInstanceId, ws);
     beginDaemonResumeReconciliation(ws, reboundCallIds);
     if (reboundCallIds.length > 0) {
@@ -325,11 +332,22 @@ export class DaemonWebSocketController {
       if (cleanup) await cleanup.task;
     }
     for (const previous of previousHttpChannels) {
-      await this.options.detachChannelCalls(previous, "HTTPS fallback replaced by verified WebSocket");
       this.options.registry.http.close(previous);
+      await this.options.detachChannelCalls(previous, "HTTPS fallback replaced by verified WebSocket");
     }
     await this.options.scheduleAlarm();
     notifyReadyDaemon(this.options.registry);
+  }
+  private isAuthenticatedSocket(ws: WebSocket): boolean {
+    const role = this.options.registry.attachment(ws)?.role;
+    return role === "daemon" || role === "probing";
+  }
+  private async rejectOrInvalidate(ws: WebSocket, code: string, closeCode: number, reason: string): Promise<void> {
+    if (this.isAuthenticatedSocket(ws)) {
+      await this.invalidateDaemonSocket(ws, reason, reason, code, true, closeCode);
+      return;
+    }
+    rejectDaemonMessage(ws, code, closeCode, reason);
   }
   private touchDaemonSocket(ws: WebSocket): boolean {
     return Boolean(this.options.registry.touch(ws));

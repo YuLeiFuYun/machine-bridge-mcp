@@ -1,4 +1,4 @@
-importScripts("browser-error-boundary.js", "broker-auth.js", "pairing-bootstrap.js", "broker-liveness.js", "devtools-session.js", "devtools-input.js", "devtools-observation.js", "browser-operation-contract.js", "browser-operations.js"); const brokerLiveness = globalThis.__machineBridgeBrokerLiveness;
+importScripts("browser-error-boundary.js", "broker-auth.js", "pairing-bootstrap.js", "broker-liveness.js", "devtools-session.js", "devtools-input.js", "devtools-observation.js", "browser-operation-contract.js", "browser-computer-actions.js", "browser-computer-observation.js", "browser-operations.js"); const brokerLiveness = globalThis.__machineBridgeBrokerLiveness;
 let socket = null;
 let reconnectTimer = null;
 let reconnectAttempt = 0;

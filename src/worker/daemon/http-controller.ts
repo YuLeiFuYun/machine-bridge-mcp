@@ -1,14 +1,15 @@
 import relayContract from "../../shared/relay-contract.json" with { type: "json" };
-import { authorityRevocations, queueDaemonHttpRevocations } from "../oauth/authority-revocations.ts";
+import { authorityRevocationWireMessage, authorityRevocations } from "../oauth/authority-revocations.ts";
+import { queueDaemonHttpRevocations } from "./http-channel.ts";
 import type { DaemonChannel } from "./channel.ts";
 import type { DaemonHttpChannel } from "./http-channel.ts";
 import type { DaemonRegistry } from "./registry.ts";
 import { handleReadyDaemonMessage, beginDaemonResumeReconciliation } from "./ready-messages.ts";
 import { notifyReadyDaemon } from "./ready-waiters.ts";
-import { HttpError, json, readBoundedBytes } from "../room/http.ts";
-import type { WorkerObservability } from "../room/observability.ts";
-import type { PendingCallRegistry } from "../room/pending-calls.ts";
-import { sanitizeDaemonPolicy, sanitizeDaemonTools } from "../room/policy.ts";
+import { HttpError, json, readBoundedBytes } from "../core/http.ts";
+import type { WorkerObservability } from "../core/observability.ts";
+import type { PendingCallRegistry } from "./pending-calls.ts";
+import { sanitizeDaemonPolicy, sanitizeDaemonTools } from "../core/policy.ts";
 import { sanitizeDaemonRelayDiagnostics } from "./relay-diagnostics.ts";
 import { randomToken, safeEqual } from "../oauth/state.ts";
 import { sanitizeConnectionId, sanitizeDaemonInstanceId } from "./channel.ts";
@@ -23,14 +24,28 @@ async function advanceHandshake(channel: DaemonHttpChannel, storage: DurableObje
   const handshake = handshakes.get(channel);
   if (handshake && !handshake.offered && channel.queuedMessageCount === 0
       && records.length <= relayContract.httpFallbackMaximumQueuedMessages - 2) {
-    beginDaemonResumeReconciliation(channel, handshake.ids);
-    channel.send(JSON.stringify({ type: "resume_calls", ids: handshake.ids }));
-    queueDaemonHttpRevocations(channel, records);
-    channel.send(JSON.stringify({ type: "ready_ack", server, version }));
-    handshake.offered = true;
-    return;
+    const encoder = new TextEncoder();
+    const resumeFrame = JSON.stringify({ type: "resume_calls", ids: handshake.ids });
+    const readyFrame = JSON.stringify({ type: "ready_ack", server, version });
+    const readyBytes = encoder.encode(readyFrame).byteLength;
+    const totalBytes = encoder.encode(resumeFrame).byteLength + readyBytes + records.reduce(
+      (sum, record) => sum + encoder.encode(JSON.stringify(authorityRevocationWireMessage(record))).byteLength,
+      0,
+    );
+    if (totalBytes <= channel.remainingQueuedBytes) {
+      beginDaemonResumeReconciliation(channel, handshake.ids);
+      channel.send(resumeFrame);
+      queueDaemonHttpRevocations(channel, records, readyBytes);
+      channel.send(readyFrame);
+      handshake.offered = true;
+      return;
+    }
   }
   queueDaemonHttpRevocations(channel, records);
+}
+
+async function validChannelAcknowledgement(channel: DaemonHttpChannel, token: string | null, ackWorkerSeq: number): Promise<boolean> {
+  return Boolean(token) && await safeEqual(token!, channel.activationToken) && channel.acknowledgeWorker(ackWorkerSeq);
 }
 
 export async function handleDaemonHttpRelay(input: {
@@ -69,7 +84,11 @@ export async function handleDaemonHttpRelay(input: {
       input.registry.readyAttachment(socket)?.connectionId === exchange.takeoverWebSocketConnectionId) : undefined;
     if (channel || !takeoverTarget || readySockets.length !== 1
         || input.registry.readyAttachment(takeoverTarget)?.instanceId !== exchange.instanceId) {
-      if (channel) input.registry.http.close(channel);
+      if (channel) {
+        input.registry.http.close(channel);
+        await input.detachChannel(channel, "ready WebSocket superseded HTTPS fallback channel");
+        await input.scheduleAlarm();
+      }
       return relayResponse("standby", null, 0, []);
     }
     await input.retireWebSocket(takeoverTarget, "authenticated HTTPS fallback replacing targeted WebSocket generation");
@@ -107,7 +126,7 @@ export async function handleDaemonHttpRelay(input: {
       input.registry.http.close(channel);
       return json({ error: "invalid_daemon_http_candidate_state" }, 409);
     }
-    if (exchange.activationToken !== channel.activationToken || !channel.acknowledgeWorker(exchange.ackWorkerSeq)) {
+    if (!(await validChannelAcknowledgement(channel, exchange.activationToken, exchange.ackWorkerSeq))) {
       return json({ error: "invalid_daemon_http_acknowledgement" }, 409);
     }
     channel.touch();
@@ -143,7 +162,7 @@ export async function handleDaemonHttpRelay(input: {
     return relayResponse(channel.readyState === 1 ? "ready" : "probing", channel.activationToken, channel.daemonSequence, channel.outboundMessages());
   }
 
-  if (exchange.activationToken !== channel.activationToken || !channel.acknowledgeWorker(exchange.ackWorkerSeq)) {
+  if (!(await validChannelAcknowledgement(channel, exchange.activationToken, exchange.ackWorkerSeq))) {
     return json({ error: "invalid_daemon_http_acknowledgement" }, 409);
   }
   channel.touch();

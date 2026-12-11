@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createServer, get } from "node:http";
+import { EXPECTED_EXTENSION_ID } from "../src/local/automation/browser-commands.mjs";
 import { startBrowserBrokerServer } from "../src/local/automation/browser-broker.mjs";
 import {
   createBrokerAuthChallenge,
@@ -239,9 +240,12 @@ const httpGrant = parseBrowserPairingGrant(createBrowserPairingGrant(token, 3939
 const httpPairChallenge = createBrokerAuthChallenge();
 const httpInitProof = createPairingBootstrapInitProof(httpGrant.secret, httpGrant.id, httpPairChallenge);
 assertHttp(handleHttp, fakeRequest("GET", `/pair-auth?grant=${encodeURIComponent(httpGrant.id)}&challenge=${httpPairChallenge}`, false), 403);
+assertHttp(handleHttp, fakeRequest("GET", `/pair-auth?grant=${encodeURIComponent(httpGrant.id)}&challenge=${httpPairChallenge}`, true, "127.0.0.1:39393", "https://evil.example"), 403);
+assertHttp(handleHttp, fakeRequest("GET", `/pair-auth?grant=${encodeURIComponent(httpGrant.id)}&challenge=${httpPairChallenge}`, true, "127.0.0.1:39393", `chrome-extension://${"a".repeat(32)}`), 403);
+assertHttp(handleHttp, fakeRequest("GET", `/pair-auth?grant=${encodeURIComponent(httpGrant.id)}&challenge=${httpPairChallenge}`, true, "127.0.0.1:39393", ""), 403);
 assertHttp(handleHttp, fakeRequest("GET", `/pair-auth?grant=${encodeURIComponent(httpGrant.id)}&challenge=${httpPairChallenge}`, true), 401);
 const httpPairResponse = fakeResponse();
-assert.equal(handleHttp(fakeRequest("GET", `/pair-auth?grant=${encodeURIComponent(httpGrant.id)}&challenge=${httpPairChallenge}&init=${httpInitProof}`, true), httpPairResponse), true);
+assert.equal(handleHttp(fakeRequest("GET", `/pair-auth?grant=${encodeURIComponent(httpGrant.id)}&challenge=${httpPairChallenge}&init=${httpInitProof}`, true, "127.0.0.1:39393", `chrome-extension://${EXPECTED_EXTENSION_ID}`), httpPairResponse), true);
 assert.equal(httpPairResponse.status, 204);
 const httpServerNonce = httpPairResponse.headers["x-machine-bridge-broker-nonce"];
 const httpClientProof = createPairingBootstrapProof(httpGrant.secret, "client", httpGrant.id, httpPairChallenge, httpServerNonce);
@@ -260,8 +264,16 @@ function issuePair(registry, parsedGrant, challenge) {
   return registry.issue(parsedGrant.id, challenge, createPairingBootstrapInitProof(parsedGrant.secret, parsedGrant.id, challenge));
 }
 
-function fakeRequest(method, url, marked, host = "127.0.0.1:39393") {
-  return { method, url, headers: { host, ...(marked ? { [BROKER_AUTH_REQUEST_HEADER]: BROKER_AUTH_REQUEST_VALUE } : {}) } };
+function fakeRequest(method, url, marked, host = "127.0.0.1:39393", origin = undefined) {
+  return {
+    method,
+    url,
+    headers: {
+      host,
+      ...(origin !== undefined ? { origin } : {}),
+      ...(marked ? { [BROKER_AUTH_REQUEST_HEADER]: BROKER_AUTH_REQUEST_VALUE } : {}),
+    },
+  };
 }
 function fakeResponse() {
   return { status: 0, headers: null, ended: false, writeHead(status, headers) { this.status = status; this.headers = headers; return this; }, end() { this.ended = true; return this; } };

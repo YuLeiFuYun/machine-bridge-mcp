@@ -167,7 +167,7 @@ Return deterministic skill content for the output-observation harness.
   };
   const { buildServerInfoResult } = await import("../src/worker/room/server-info.ts");
   const { DaemonRegistry } = await import("../src/worker/daemon/registry.ts");
-  const { WorkerObservability } = await import("../src/worker/room/observability.ts");
+  const { WorkerObservability } = await import("../src/worker/core/observability.ts");
   const runtime = new LocalRuntime({
     workspace,
     policy: policyProfile("full", "explicit"),

@@ -1,5 +1,8 @@
 // @ts-check
+import { positiveInteger } from "../../shared/numbers.mjs";
 import { waitForStableActiveStatus } from "./service-support.mjs";
+
+export { positiveInteger as boundedPositiveInteger };
 
 /** @typedef {{ statusAttempts?: unknown, statusDelayMs?: unknown, stableSamples?: unknown, sleep?: (milliseconds: number) => Promise<void> }} WindowsConvergenceOptions */
 /** @typedef {Record<string, unknown> & { active?: boolean }} WindowsStatus */
@@ -8,9 +11,9 @@ import { waitForStableActiveStatus } from "./service-support.mjs";
 export async function stableWindowsStatus(readStatus, options = {}) {
   if (typeof readStatus !== "function") throw new TypeError("Windows status reader is required");
   return waitForStableActiveStatus(readStatus, {
-    attempts: boundedPositiveInteger(options.statusAttempts, 10),
-    delayMs: boundedPositiveInteger(options.statusDelayMs, 100),
-    stableSamples: boundedPositiveInteger(options.stableSamples, 5),
+    attempts: positiveInteger(options.statusAttempts, 10),
+    delayMs: positiveInteger(options.statusDelayMs, 100),
+    stableSamples: positiveInteger(options.stableSamples, 5),
     sleep: typeof options.sleep === "function" ? options.sleep : undefined,
   });
 }
@@ -19,8 +22,8 @@ export async function stableWindowsStatus(readStatus, options = {}) {
 export async function waitForWindowsStatus(readStatus, predicate, options = {}) {
   if (typeof readStatus !== "function") throw new TypeError("Windows status reader is required");
   if (typeof predicate !== "function") throw new TypeError("Windows status predicate is required");
-  const attempts = boundedPositiveInteger(options.statusAttempts, 10);
-  const delayMs = boundedPositiveInteger(options.statusDelayMs, 100);
+  const attempts = positiveInteger(options.statusAttempts, 10);
+  const delayMs = positiveInteger(options.statusDelayMs, 100);
   const sleep = typeof options.sleep === "function"
     ? options.sleep
     : (/** @type {number} */ milliseconds) => new Promise(resolve => { setTimeout(resolve, milliseconds); });
@@ -35,14 +38,8 @@ export async function waitForWindowsStatus(readStatus, predicate, options = {}) 
 /** @param {WindowsConvergenceOptions} [options] */
 export function windowsStatusWaitOptions(options = {}) {
   return {
-    attempts: boundedPositiveInteger(options.statusAttempts, 10),
-    delayMs: boundedPositiveInteger(options.statusDelayMs, 100),
+    attempts: positiveInteger(options.statusAttempts, 10),
+    delayMs: positiveInteger(options.statusDelayMs, 100),
     sleep: typeof options.sleep === "function" ? options.sleep : undefined,
   };
-}
-
-/** @param {unknown} value @param {number} fallback */
-export function boundedPositiveInteger(value, fallback) {
-  const number = Number(value);
-  return Number.isFinite(number) && number > 0 ? Math.floor(number) : fallback;
 }

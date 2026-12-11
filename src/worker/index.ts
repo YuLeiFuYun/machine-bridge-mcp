@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import relayContract from "../shared/relay-contract.json" with { type: "json" };
 import { MCP_REMOVED_PROTOCOL_MESSAGE } from "../shared/mcp-protocol.mjs";
-import { PendingCallRegistrationError, PendingCallRegistry, MAX_PENDING_CALLS, WORKER_PENDING_REGISTRY_OPTIONS, assertWorkerPendingCallAdmission, pendingCapacityProjection } from "./room/pending-calls.ts";
+import { PendingCallRegistrationError, PendingCallRegistry, MAX_PENDING_CALLS, WORKER_PENDING_REGISTRY_OPTIONS, assertWorkerPendingCallAdmission, pendingCapacityProjection } from "./daemon/pending-calls.ts";
 import { daemonLivenessDeadlineMs } from "./daemon/liveness.ts";
 import { DaemonRegistry, daemonStatusSnapshot } from "./daemon/registry.ts";
 import type { DaemonChannel } from "./daemon/channel.ts";
@@ -11,32 +11,33 @@ import { handleReadyDaemonMessage } from "./daemon/ready-messages.ts";
 import { processRuntimeAlarm, scheduleRuntimeAlarm } from "./room/runtime-alarm.ts";
 import { handleDaemonHttpRelay } from "./daemon/http-controller.ts";
 import { MCP_2025_PROTOCOL_VERSION, McpController } from "./mcp/controller.ts";
-import { GEMINI_MCP_PATH, isMcpResourcePath, NATIVE_MCP_PATH, type McpResourcePath, HttpError, applyCors, baseUrl, corsPreflight, discardRequestBody, json, mcpOriginRejection, methodNotAllowed, parseJsonRequest, workerErrorClass } from "./room/http.ts";
+import { GEMINI_MCP_PATH, isMcpResourcePath, NATIVE_MCP_PATH, type McpResourcePath, HttpError, applyCors, baseUrl, corsPreflight, discardRequestBody, json, mcpOriginRejection, methodNotAllowed, parseJsonRequest, workerErrorClass } from "./core/http.ts";
 import { authorizeMcpRequest } from "./mcp/access.ts";
 import { mcpStreamProxyMode } from "./mcp/response-proxy.ts";
 import { buildServerInfoResult, serverInfoDetail, MCP_DISCOVERY_TTL_MS, MCP_INSTRUCTIONS, MCP_PROTOCOL_VERSIONS, MCP_SERVER_CAPABILITIES, MCP_TOOL_LIST_TTL_MS, SERVER_NAME, mcpServerInfo } from "./room/server-info.ts";
 import { handleOuterWorkerFetch, authorizationServerMetadata, workerBodyLimitBytes, type BridgeEnv, retainWorkerTask, statefulRouteClass } from "./room/entry.ts";
-import { daemonToolTimeoutBudget, daemonToolRecovery } from "./room/tool-timeout.ts";
-import { WorkerObservability } from "./room/observability.ts";
+import { daemonToolTimeoutBudget, daemonToolRecovery } from "./core/tool-timeout.ts";
+import { WorkerObservability } from "./core/observability.ts";
 import { readWorkerContinuityEvidence, recordWorkerClientCancellation, recordWorkerSocketDisconnect } from "./daemon/continuity-evidence.ts";
-import { dispatchedDaemonCancellationError, dispatchedDaemonDisconnectError, dispatchedDaemonTimeoutError, publicWorkerToolError, revokedDaemonAuthorityError, WorkerToolError } from "./room/errors.ts";
+import { dispatchedDaemonCancellationError, dispatchedDaemonDisconnectError, dispatchedDaemonTimeoutError, publicWorkerToolError, revokedDaemonAuthorityError, WorkerToolError } from "./core/errors.ts";
 import { accountRoleAllowsTool, type AuthorizedToken, decorateProjectOverview } from "./oauth/authority.ts";
 import { OAuthController } from "./oauth/controller.ts";
-import { authorityRevocations, deliverAuthorityRevocations } from "./oauth/authority-revocations.ts";
+import { authorityRevocations } from "./oauth/authority-revocations.ts";
+import { deliverAuthorityRevocations, type DaemonHttpChannel } from "./daemon/http-channel.ts";
 import { validateWorkerToolArguments, workerToolParameterHeaders, workspaceTools } from "./mcp/tool-catalog.ts";
 import { workerAuthorityContext, workerToolsForRole } from "./mcp/tool-authority.ts";
 import { McpHttpContractError, httpHeaderContractError, removedProtocolResponse, validateHttpRequest } from "./mcp/http-contract.ts";
 import { randomToken } from "./oauth/state.ts";
 import { projectOverviewDetail, projectProjectOverview } from "../shared/project-overview-projection.mjs";
 import { asObject, isJsonRpcRequest, isJsonRpcResponse, rpcError } from "./mcp/jsonrpc.ts";
-import { managedJobReadArgumentsWithinExecutionBudget, managedJobReadExecutionBudgetHasHeadroom } from "./room/managed-job-contract.ts";
+import { managedJobReadArgumentsWithinExecutionBudget, managedJobReadExecutionBudgetHasHeadroom } from "./mcp/managed-job-contract.ts";
 import { daemonToolRedeliveryArguments, hostedManagedJobDaemonArguments, projectHostedManagedJobResult } from "./room/managed-job-hosted.ts";
 import { cancelManagedJobMonitorClaimsIfAvailable, claimManagedJobMonitor, hasManagedJobMonitorClaimIfAvailable, ManagedJobMonitorClaimStore, JOB_MONITOR_CLAIM_TOOL, JOB_MONITOR_READ_TOOL, JOB_MONITOR_RENDER_TOOL, managedJobMonitorReadDaemonArguments, projectManagedJobMonitorStatus, renderManagedJobMonitor } from "./mcp/job-monitor.ts";
 import { McpTaskService } from "./mcp/tasks.ts";
-import { closeWebSocketQuietly } from "./room/websocket-protocol.ts";
+import { closeWebSocketQuietly } from "./core/websocket-protocol.ts";
 import { DaemonWebSocketController } from "./daemon/websocket-controller.ts";
 
-const SERVER_VERSION = "3.0.0-beta.223";
+const SERVER_VERSION = "3.0.0-beta.225";
 
 const MCP_SERVER_INFO = mcpServerInfo(SERVER_VERSION);
 
@@ -421,8 +422,9 @@ export class BridgeRoom extends DurableObject<BridgeEnv> {
           },
           signal,
           onAbort: (record) => this.daemonCallCancellation(record),
-      });
-      try {
+        });
+        result.catch(() => { /* Handled when settling result below. */ });
+        try {
         sent = trySendDaemonChannel(socket, {
           type: "tool_call", id, tool: name, arguments: daemonArgs, timeout_ms: dispatchBudget.executionTimeoutMs,
           authorization: {
@@ -453,11 +455,11 @@ export class BridgeRoom extends DurableObject<BridgeEnv> {
       throw error;
     }
   }
-  private daemonCallTimeout(record: import("./room/pending-calls.ts").PendingCallRecord, name: string): Error {
+  private daemonCallTimeout(record: import("./daemon/pending-calls.ts").PendingCallRecord, name: string): Error {
     const terminationRequested = Boolean(record.socket && trySendDaemonChannel(record.socket, { type: "cancel_call", id: record.id }));
     return dispatchedDaemonTimeoutError(name, terminationRequested, record.recovery);
   }
-  private daemonCallCancellation(record: import("./room/pending-calls.ts").PendingCallRecord): Error {
+  private daemonCallCancellation(record: import("./daemon/pending-calls.ts").PendingCallRecord): Error {
     const terminationRequested = Boolean(record.socket && trySendDaemonChannel(record.socket, { type: "cancel_call", id: record.id }));
     this.ctx.waitUntil(recordWorkerClientCancellation(this.ctx.storage, "request_abort"));
     return dispatchedDaemonCancellationError("tool call cancelled when its HTTP response stream closed", terminationRequested, record.recovery);
@@ -517,8 +519,14 @@ export class BridgeRoom extends DurableObject<BridgeEnv> {
     return this.detachDaemonChannelCalls(ws, message, attachment);
   }
 
+  private channelAttachment(channel: DaemonChannel) {
+    if (channel.daemonTransport !== "https") return this.daemonRegistry.readyAttachment(channel);
+    const httpChannel = channel as DaemonHttpChannel;
+    return this.daemonRegistry.http.attachment(httpChannel) ?? httpChannel.attachment;
+  }
+
   private async detachDaemonChannelCalls(
-    socket: DaemonChannel, message: string, attachment = this.daemonRegistry.readyAttachment(socket),
+    socket: DaemonChannel, message: string, attachment = this.channelAttachment(socket),
   ): Promise<number> {
     if (!attachment?.instanceId) {
       return await this.pending.rejectSocket(socket, (record) => dispatchedDaemonDisconnectError(message, record.recovery));
@@ -540,9 +548,10 @@ export class BridgeRoom extends DurableObject<BridgeEnv> {
       await this.invalidateDaemonSocket(socket as WebSocket, message, "daemon transport failed", errorCode);
       return;
     }
+    const attachment = this.channelAttachment(socket);
     this.daemonRegistry.rememberDisconnected(socket);
-    await this.detachDaemonChannelCalls(socket, message);
-    this.daemonRegistry.http.close(socket as import("./daemon/http-channel.ts").DaemonHttpChannel);
+    this.daemonRegistry.http.close(socket as DaemonHttpChannel);
+    await this.detachDaemonChannelCalls(socket, message, attachment);
     this.observability.event("warn", "daemon.https_fallback.disconnected", { error_class: errorCode });
     if (reschedule) await this.scheduleRuntimeAlarm();
   }
@@ -556,7 +565,7 @@ export class BridgeRoom extends DurableObject<BridgeEnv> {
         (error) => this.observability.event("error", "daemon.socket.cleanup.failed",
           { error_class: workerErrorClass(error) }));
     }
-    for (const channel of this.daemonRegistry.http.staleReady(now)) {
+    for (const channel of this.daemonRegistry.http.staleOwned(now)) {
       retainWorkerTask(this.ctx,
         this.invalidateDaemonChannel(channel, "HTTPS fallback became unresponsive", "daemon_liveness_timeout"),
         (error) => this.observability.event("error", "daemon.https_fallback.cleanup.failed",

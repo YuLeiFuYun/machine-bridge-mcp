@@ -578,6 +578,31 @@ async function testFailureContinuation() {
   });
   assert(page.stderr.data.endsWith("END-FAILURE"), "failure continuation lost the stderr tail");
   assert.equal(page.exit_code, 7, "failure continuation lost the process exit code");
+
+  const secretToken = ["ghp_", "z".repeat(36)].join("");
+  const secretScript = `process.stdout.write("OUT:" + ${JSON.stringify(secretToken)} + "\\n" + "S".repeat(${bodyBytes}));`
+    + `process.stderr.write("ERR:" + ${JSON.stringify(secretToken)} + "\\n" + "E".repeat(${bodyBytes})); process.exitCode = 9;`;
+  let redactedFailure;
+  try {
+    await service.runDirect({ argv: [process.execPath, "-e", secretScript], timeout_seconds: 10 });
+  } catch (error) {
+    redactedFailure = error;
+  }
+  const secretDetails = publicError(redactedFailure).details?.process;
+  assert.doesNotMatch(String(secretDetails?.stdout || ""), new RegExp(secretToken), "nonzero exit stdout leaked secret");
+  assert.doesNotMatch(String(secretDetails?.stderr || ""), new RegExp(secretToken), "nonzero exit stderr leaked secret");
+  assert.match(String(secretDetails?.stdout || ""), /<redacted:github_token>/, "nonzero exit stdout missing redaction marker");
+  assert.match(String(secretDetails?.stderr || ""), /<redacted:github_token>/, "nonzero exit stderr missing redaction marker");
+  const secretPage = await sessions.read({
+    session_id: secretDetails.output_session_id,
+    stdout_offset: 0,
+    stderr_offset: 0,
+    max_bytes: 256 * 1024,
+  });
+  assert.doesNotMatch(secretPage.stdout.data, new RegExp(secretToken), "read_process stdout continuation leaked secret");
+  assert.doesNotMatch(secretPage.stderr.data, new RegExp(secretToken), "read_process stderr continuation leaked secret");
+  assert.match(secretPage.stdout.data, /<redacted:github_token>/, "read_process stdout continuation omitted redaction");
+  assert.match(secretPage.stderr.data, /<redacted:github_token>/, "read_process stderr continuation omitted redaction");
 }
 
 async function testSessionReleaseAfterBinding() {

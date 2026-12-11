@@ -1,6 +1,3 @@
-import type { DaemonChannel } from "../daemon/channel.ts";
-import { trySendDaemonChannel } from "../daemon/channel.ts";
-import type { DaemonHttpChannel } from "../daemon/http-channel.ts";
 import { normalizeAuthorityRevocation, type AuthorityRevocation } from "../../shared/authority-revocation.mjs";
 import { randomToken } from "./state.ts";
 
@@ -16,7 +13,7 @@ const QUEUE_FIELDS = new Set(["schema_version", "records"]);
 
 const RECORD_FIELDS = new Set(["id", "account_id", "account_version", "client_id", "family_id", "queued_at"]);
 
-type AuthorityRevocationRecord = Readonly<{
+export type AuthorityRevocationRecord = Readonly<{
   id: string;
   account_id: string;
   account_version: number;
@@ -128,16 +125,35 @@ function recordFromRevocation(value: AuthorityRevocation, id: string, now: numbe
   });
 }
 
+function collapseAccountVersion(queue: AuthorityRevocationQueue, seed: AuthorityRevocationRecord): void {
+  const collapsed = recordFromRevocation({
+    accountId: seed.account_id,
+    accountVersion: seed.account_version,
+  }, seed.id, seed.queued_at);
+  queue.records = queue.records.filter((record) => !sameAccountVersion(record, collapsed));
+  if (!queue.records.some((record) => covers(record, collapsed))) queue.records.push(collapsed);
+}
+
+function collapseMostPopulousGroup(queue: AuthorityRevocationQueue): void {
+  const groups = new Map<string, { seed: AuthorityRevocationRecord; count: number }>();
+  let best: { seed: AuthorityRevocationRecord; count: number } | undefined;
+  for (const record of queue.records) {
+    const key = `${record.account_id}\0${record.account_version}`;
+    const entry = groups.get(key) ?? { seed: record, count: 0 };
+    entry.count += 1;
+    entry.seed = record;
+    groups.set(key, entry);
+    if (!best || entry.count > best.count) best = entry;
+  }
+  if (best && best.count >= 2) collapseAccountVersion(queue, best.seed);
+}
+
 function mergeRevocation(queue: AuthorityRevocationQueue, candidate: AuthorityRevocationRecord): void {
   if (queue.records.some((record) => covers(record, candidate))) return;
   queue.records = queue.records.filter((record) => !covers(candidate, record));
+  if (queue.records.length >= MAX_AUTHORITY_REVOCATIONS) collapseMostPopulousGroup(queue);
   if (queue.records.length >= MAX_AUTHORITY_REVOCATIONS) {
-    const collapsed = recordFromRevocation({
-      accountId: candidate.account_id,
-      accountVersion: candidate.account_version,
-    }, candidate.id, candidate.queued_at);
-    queue.records = queue.records.filter((record) => !sameAccountVersion(record, collapsed));
-    if (!queue.records.some((record) => covers(record, collapsed))) queue.records.push(collapsed);
+    collapseAccountVersion(queue, candidate);
   } else {
     queue.records.push(candidate);
   }
@@ -184,33 +200,4 @@ function validRecord(value: unknown): value is AuthorityRevocationRecord {
     client_id: record.client_id,
     family_id: record.family_id,
   }));
-}
-
-export function queueDaemonHttpRevocations(
-  channel: DaemonHttpChannel,
-  records: readonly AuthorityRevocationRecord[],
-): void {
-  for (const record of records) {
-    if (channel.hasQueuedRevocation(record.id)) continue;
-    if (!channel.send(JSON.stringify(authorityRevocationWireMessage(record)), true)) break;
-  }
-}
-
-export async function deliverAuthorityRevocations(
-  channels: readonly DaemonChannel[],
-  records: readonly AuthorityRevocationRecord[],
-  onUnavailable: (channel: DaemonChannel) => Promise<void>,
-): Promise<void> {
-  for (const channel of channels) {
-    if (channel.daemonTransport === "https") {
-      try { queueDaemonHttpRevocations(channel as DaemonHttpChannel, records); }
-      catch { await onUnavailable(channel); }
-      continue;
-    }
-    for (const record of records) {
-      if (trySendDaemonChannel(channel, authorityRevocationWireMessage(record))) continue;
-      await onUnavailable(channel);
-      break;
-    }
-  }
 }

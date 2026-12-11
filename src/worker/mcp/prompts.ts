@@ -1,6 +1,6 @@
 import { resolveSharedPromptOperation } from "../../shared/prompt-projection.mjs";
 import type { AuthorizedToken } from "../oauth/authority.ts";
-import { publicWorkerToolError } from "../room/errors.ts";
+import { publicWorkerToolError } from "../core/errors.ts";
 import { completeResult } from "../../shared/mcp-protocol.mjs";
 import { rpcError, rpcResult, type JsonRpcRequest } from "./jsonrpc.ts";
 

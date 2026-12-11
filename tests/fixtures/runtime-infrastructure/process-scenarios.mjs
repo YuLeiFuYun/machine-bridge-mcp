@@ -12,7 +12,7 @@ import { captureProcessTreeOwnership, processTreeOwnershipStillCurrent, refreshP
 import { executionGuardrailsSnapshot } from "../../../src/local/process/execution-limits.mjs";
 import { BoundedOutput } from "../../../src/local/files/workspace-transaction.mjs";
 import { ProcessExecutionService } from "../../../src/local/process/execution.mjs";
-import { runExecutable, workspaceShellCommand } from "../../../src/local/deploy/shell.mjs";
+import { runExecutable, workspaceShellCommand } from "../../../src/local/process/shell-exec.mjs";
 import { resolveTrustedGitExecutable } from "../../../src/local/core/trusted-executable.mjs";
 import { assert, expectBridgeError, expectReject, PROCESS_FIXTURE_TIMEOUT_MS } from "./common.mjs";
 

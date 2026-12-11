@@ -13,7 +13,7 @@ import { MCP_PROTOCOL_VERSION, serverImplementation } from "../src/shared/mcp-pr
 import { MCP_STREAM_PROXY_ID_HEADER, MCP_STREAM_PROXY_MODE_HEADER } from "../src/worker/mcp/response-proxy.ts";
 import { JOB_MONITOR_RESOURCE_URI, MCP_APP_MIME_TYPE, MCP_UI_EXTENSION_ID } from "../src/worker/mcp/job-monitor.ts";
 import { serverInfoTool, workspaceTools } from "../src/worker/mcp/tool-catalog.ts";
-import { WorkerToolError } from "../src/worker/room/errors.ts";
+import { WorkerToolError } from "../src/worker/core/errors.ts";
 
 const STREAM_ID = `stream_${"A".repeat(43)}`;
 const authorized = {
@@ -598,6 +598,39 @@ assert(errors.includes("mcp_stream_dispatch_failed"));
   assert.equal(cancelRes.status, 202);
   await inflight;
   assert.equal(observedAbort, true, "notifications/cancelled did not abort an in-flight tools/call");
+}
+
+// Flooding notifications/cancelled with arbitrary stream proxy headers must not fail-close legitimate direct calls.
+{
+  let dispatched = 0;
+  let cancelledCallbacks = 0;
+  const spamProofController = new McpController({
+    capabilities: { tools: {} }, serverInfo, instructions: "", supportedVersions: [MCP_PROTOCOL_VERSION],
+    discoveryTtlMs: 0, toolListTtlMs: 0, tools: () => [serverInfoTool],
+    recordError: () => {},
+    cancelClientRequest: async () => { cancelledCallbacks += 1; },
+    callTool: async ({ signal }) => {
+      if (signal.aborted) throw new WorkerToolError("cancelled", "aborted by fail-closed registry", false);
+      dispatched += 1;
+      return { ok: true };
+    },
+  });
+  for (let index = 0; index < 520; index += 1) {
+    const spamId = `stream_${String(index).padStart(43, "0")}`;
+    const res = await spamProofController.handleRequest(input(
+      { jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: `missing-${index}` } },
+      { proxyMode: "direct", streamId: spamId },
+    ));
+    assert.equal(res.status, 202);
+  }
+  assert.equal(cancelledCallbacks, 0);
+  const legitimateRes = await spamProofController.handleRequest(input(
+    request("tools/call", { name: "server_info", arguments: { detail: "summary" } }, 901),
+    { proxyMode: "direct", streamId: STREAM_ID },
+  ));
+  const legitimateText = await legitimateRes.text();
+  assert.equal(dispatched, 1, "notifications/cancelled flood triggered fail-closed tombstone overflow");
+  assert.equal(sseJsonMessages(legitimateText)[0]?.error, undefined);
 }
 
 // Role-filtered Code Mode SDK declaration resource returns cacheScope: "private" with concrete output types.

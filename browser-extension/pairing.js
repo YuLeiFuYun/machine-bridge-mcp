@@ -24,7 +24,11 @@
   };
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (message?.type === "machine_bridge_pairing_material") {
-      if (grant) sendResponse({ port: brokerPort, grant });
+      if (grant) {
+        const currentGrant = grant;
+        grant = "";
+        sendResponse({ port: brokerPort, grant: currentGrant });
+      }
       return false;
     }
     if (message?.type === "machine_bridge_pairing_status") { updateStatus(String(message.text || "")); return false; }

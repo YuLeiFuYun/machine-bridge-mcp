@@ -50,7 +50,10 @@ export function buildAuthorityContext({ authorization = {}, daemonPolicy, origin
   }
   const accountPolicy = policyProfile(roleProfile(role), "explicit");
   const normalizedDaemonPolicy = normalizePolicy(daemonPolicy || {});
-  const effectivePolicy = intersectPolicies(normalizedDaemonPolicy, accountPolicy, { origin: "effective" });
+  const intersectedPolicy = intersectPolicies(normalizedDaemonPolicy, accountPolicy, { origin: "effective" });
+  const effectivePolicy = role !== "owner" && intersectedPolicy.execMode !== "off"
+    ? intersectPolicies(intersectedPolicy, policyProfile("edit", "explicit"), { origin: "effective" })
+    : intersectedPolicy;
   const principal = Object.freeze({
     kind: "account",
     accountId,

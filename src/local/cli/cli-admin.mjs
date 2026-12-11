@@ -555,11 +555,12 @@ export async function verifyCommand(args = {}) {
 export async function pairCommand(args = {}) {
   let ttlSeconds = 300;
   if (args.ttl !== undefined) {
-    if (!/^\d+$/.test(String(args.ttl))) throw new Error("--ttl must be an integer between 60 and 3600 seconds");
-    ttlSeconds = Number.parseInt(String(args.ttl), 10);
+    const ttlInput = String(args.ttl).trim();
+    if (!/^\d+$/.test(ttlInput)) throw new Error("--ttl must be an integer between 60 and 3600 seconds");
+    ttlSeconds = Number.parseInt(ttlInput, 10);
     if (!Number.isSafeInteger(ttlSeconds) || ttlSeconds < 60 || ttlSeconds > 3600) throw new Error("--ttl must be an integer between 60 and 3600 seconds");
   }
-  const role = args.role === undefined ? "owner" : String(args.role).toLowerCase();
+  const role = args.role === undefined ? "owner" : String(args.role).trim().toLowerCase();
   if (!PAIR_ROLES.has(role)) throw new Error(`--role must be one of: ${[...PAIR_ROLES].join(", ")}`);
   const stateRoot = resolve(expandHome(args.stateDir || defaultStateRoot()));
   const issuedAt = new Date();
@@ -570,7 +571,7 @@ export async function pairCommand(args = {}) {
     ttl_seconds: ttlSeconds,
     issued_at: issuedAt.toISOString(),
     expires_at: new Date(issuedAt.getTime() + ttlSeconds * 1000).toISOString(),
-    state_initialized: existsSync(stateRoot),
+    state_initialized: existsSync(join(stateRoot, "state.json")),
     secrets_exposed: false,
     guidance: "Use `machine-mcp browser setup` for Chromium extension pairing or `machine-mcp account add <user> <role>` for multi-account access.",
   };

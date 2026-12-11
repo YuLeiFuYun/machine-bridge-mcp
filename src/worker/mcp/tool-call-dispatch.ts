@@ -1,5 +1,5 @@
 import type { AuthorizedToken } from "../oauth/authority.ts";
-import { publicWorkerToolError } from "../room/errors.ts";
+import { publicWorkerToolError } from "../core/errors.ts";
 import { managedJobMonitorClientCapabilities } from "./job-monitor.ts";
 import { createWorkerTaskSeed, type TaskCredentialResolver } from "./tasks.ts";
 import type { McpTaskStore } from "./task-store.ts";

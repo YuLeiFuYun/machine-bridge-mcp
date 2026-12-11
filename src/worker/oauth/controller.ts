@@ -1,5 +1,5 @@
-import { WorkerToolError } from "../room/errors.ts";
-import { NATIVE_MCP_PATH, type McpResourcePath, HttpError, authorizationRedirectLocation, isBrowserNavigationRequest, json, normalizeDisplayText, normalizeRedirectUri, oauthRedirect, parseRequestBody, searchParamsObject } from "../room/http.ts";
+import { WorkerToolError } from "../core/errors.ts";
+import { NATIVE_MCP_PATH, type McpResourcePath, HttpError, authorizationRedirectLocation, isBrowserNavigationRequest, json, normalizeDisplayText, normalizeRedirectUri, oauthRedirect, parseRequestBody, searchParamsObject } from "../core/http.ts";
 import type { AuthorizedToken } from "./authority.ts";
 import { accountAdminAuthorized, consumeAccountAdminNonce, handleAccountAdminOperation } from "./account-admin.ts";
 import { currentOAuthTokenAuthority, exchangeOAuthToken, type OAuthRefreshEvent } from "./oauth-tokens.ts";

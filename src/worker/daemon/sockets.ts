@@ -1,5 +1,5 @@
 import { isLiveDaemonAttachment, withDaemonLastSeenAt, type DaemonRole } from "./liveness.ts";
-import type { DaemonPolicy } from "../room/policy.ts";
+import type { DaemonPolicy } from "../core/policy.ts";
 import { relayDiagnosticsAfterReady, type DaemonRelayDiagnostics } from "./relay-diagnostics.ts";
 import type { DaemonChallenge } from "./auth.ts";
 import { sanitizeDaemonAttachment, type DaemonAttachment } from "./channel.ts";

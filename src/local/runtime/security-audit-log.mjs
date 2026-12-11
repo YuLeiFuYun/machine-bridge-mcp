@@ -21,6 +21,7 @@ export class SecurityAuditLog {
     this.nextId = 1;
     this.pending = new Map();
     this.droppedRecords = 0;
+    this.writeFailures = 0;
     this.cachedSnapshot = this.file ? initializingSnapshot() : disabledSnapshot();
     if (!this.file) return;
     try {
@@ -122,7 +123,10 @@ export class SecurityAuditLog {
         const pending = this.pending.get(id);
         if (!pending) continue;
         this.pending.delete(id);
-        if (message.recorded !== true) this.droppedRecords += 1;
+        if (message.recorded !== true) {
+          this.droppedRecords += 1;
+          this.writeFailures += 1;
+        }
         pending.resolve(message.recorded === true);
       }
       return;
@@ -132,12 +136,13 @@ export class SecurityAuditLog {
     if (!pending) return;
     this.pending.delete(id);
     if (message.type === "flushed" || message.type === "closed") {
-      pending.resolve(this.droppedRecords === 0 && this.cachedSnapshot.healthy === true);
+      pending.resolve(this.writeFailures === 0 && this.cachedSnapshot.healthy === true);
     }
   }
 
   handleWorkerFailure(error) {
     this.workerReady = false;
+    this.writeFailures += 1;
     this.cachedSnapshot = unhealthyAuditSnapshot(error);
     this.droppedRecords += [...this.pending.values()].filter((entry) => entry.kind === "record").length;
     const worker = this.worker;

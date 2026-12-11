@@ -243,9 +243,7 @@ export async function ensureWranglerToolchain(options = {}) {
   const runCommand = options.runCommand;
   if (typeof runCommand !== "function") throw new TypeError("Wrangler toolchain requires an executable runner");
   const descriptor = wranglerToolchainDescriptor(options);
-  const explicitNpmCli = options.npmCli
-    ? resolveNpmCli(options)
-    : (options.hardenedNpm ? "" : (process.env.npm_execpath || ""));
+  const explicitNpmCli = options.npmCli ? resolveNpmCli(options) : "";
   const now = typeof options.now === "function" ? options.now : Date.now;
   const auditMaxAgeMs = positiveInteger(options.auditMaxAgeMs, DEFAULT_AUDIT_MAX_AGE_MS);
   const parent = path.join(descriptor.stateRoot, TOOLCHAIN_DIRECTORY);

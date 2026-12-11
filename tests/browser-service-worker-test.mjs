@@ -9,7 +9,11 @@ const pairingBootstrapSource = await readFile(new URL("../browser-extension/pair
 const brokerLivenessSource = await readFile(new URL("../browser-extension/broker-liveness.js", import.meta.url), "utf8");
 const browserErrorBoundarySource = await readFile(new URL("../browser-extension/browser-error-boundary.js", import.meta.url), "utf8");
 const browserOperationContractSource = await readFile(new URL("../browser-extension/browser-operation-contract.js", import.meta.url), "utf8");
+const browserComputerActionsSource = await readFile(new URL("../browser-extension/browser-computer-actions.js", import.meta.url), "utf8");
+const browserComputerObservationSource = await readFile(new URL("../browser-extension/browser-computer-observation.js", import.meta.url), "utf8");
 const PACKAGE_VERSION = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8")).version;
+const devtoolsSessionSource = await readFile(new URL("../browser-extension/devtools-session.js", import.meta.url), "utf8");
+const devtoolsInputSource = await readFile(new URL("../browser-extension/devtools-input.js", import.meta.url), "utf8");
 const browserOperationsSource = await readFile(new URL("../browser-extension/browser-operations.js", import.meta.url), "utf8");
 const browserOperationHelpers = loadBrowserOperations(createContext({ chrome: baseChrome() }));
 
@@ -44,8 +48,9 @@ await testCancellationStopsUnstartedBrowserMutations();
 await testNavigationWaitStopsWhenTabCloses();
 await testBrowserWaitIgnoresWallClockRollback();
 await testAggregateFrameAndSourceBudgets();
-await testStageAPairingTrustAndReconnectRecovery();
-console.log("browser service worker test ok");
+  await testStageAPairingTrustAndReconnectRecovery();
+  await testRealDevtoolsInputPageActionIntegration();
+  console.log("browser service worker test ok");
 
 async function testPairingGrantBoundary() {
   const token = "g".repeat(32);
@@ -1965,6 +1970,8 @@ function loadServiceWorker(context, names) {
 
 function loadBrowserOperations(context) {
   vm.runInContext(browserOperationContractSource, context, { filename: "browser-operation-contract.js" });
+  vm.runInContext(browserComputerActionsSource, context, { filename: "browser-computer-actions.js" });
+  vm.runInContext(browserComputerObservationSource, context, { filename: "browser-computer-observation.js" });
   vm.runInContext(browserOperationsSource, context, { filename: "browser-operations.js" });
   return context.__machineBridgeBrowserOperations;
 }
@@ -2184,4 +2191,49 @@ async function testStageAPairingTrustAndReconnectRecovery() {
   assert(badge.at(-1) === "!", "failed reconnect connect did not transition badge to '!'");
   assert(timers.some((t) => t.delay >= 1000 && t.delay <= 30_000),
     "failed extensionBrokerProtocol during reconnect did not schedule exponential-backoff reconnect timer");
+}
+
+async function testRealDevtoolsInputPageActionIntegration() {
+  const cdpCommands = [];
+  const context = createContext({
+    chrome: baseChrome({
+      tabs: { async get(id) { return { id, windowId: 5, active: true, title: "Page", url: "https://example.test/" }; } },
+      scripting: {
+        async executeScript(options) {
+          if (options.files) return [];
+          const op = options.args?.[0];
+          if (op === "prepareAction") {
+            return pageMutationSuccess({ ok: true, point: { x: 42, y: 84 }, element: { ref: "e1" } });
+          }
+          throw new Error(`unexpected executeScript operation: ${op}`);
+        },
+      },
+      debugger: {
+        async attach() {},
+        async detach() {},
+        async sendCommand(_target, method, params) {
+          cdpCommands.push({ method, params });
+          return {};
+        },
+      },
+    }),
+  });
+  vm.runInContext(devtoolsSessionSource, context, { filename: "devtools-session.js" });
+  vm.runInContext(devtoolsInputSource, context, { filename: "devtools-input.js" });
+  const api = loadBrowserOperations(context);
+
+  for (const [action, payload, expectedMethod] of [
+    ["click", { selector: { ref: "e1" } }, "Input.dispatchMouseEvent"],
+    ["double_click", { selector: { ref: "e1" } }, "Input.dispatchMouseEvent"],
+    ["hover", { selector: { ref: "e1" } }, "Input.dispatchMouseEvent"],
+    ["press", { key: "Enter" }, "Input.dispatchKeyEvent"],
+    ["type_text", { value: "hello" }, "Input.insertText"],
+  ]) {
+    cdpCommands.length = 0;
+    const out = await api.dispatch("action", { tabId: 7, action, inputMode: "trusted", waitFor: "none", ...payload }, { timeoutMs: 30_000 });
+    assert(out.input_mode === "trusted" && out.trusted_input_fallback === false,
+      `real devtools-input rejected page action ${action}`);
+    assert(cdpCommands.some((entry) => entry.method === expectedMethod),
+      `real devtools-input did not dispatch ${expectedMethod} for ${action}`);
+  }
 }

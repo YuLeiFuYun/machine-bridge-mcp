@@ -36,7 +36,7 @@ export const PROGRESSIVE_TOOL_GROUPS = Object.freeze({
     "diagnose_runtime", "list_local_resources", "generate_ssh_key_resource",
   ]),
   skills: Object.freeze([
-    "list_local_skills", "load_local_skill", "list_local_commands", "session_bootstrap", "resolve_task_capabilities",
+    "list_local_skills", "load_local_skill", "list_local_commands", "session_bootstrap",
   ]),
   files: Object.freeze([
     "list_roots", "list_dir", "list_files", "view_image", "apply_patch", "project_overview",
@@ -54,6 +54,34 @@ for (const [group, tools] of Object.entries(PROGRESSIVE_TOOL_GROUPS)) {
 /** @param {unknown} toolName */
 export function findToolGroup(toolName) {
   return TOOL_TO_GROUP.get(String(toolName || "")) || null;
+}
+
+/**
+ * Expand requested progressive tool group names into a concrete set of tool names.
+ * Always includes core cornerstone tools unless `includeCore` is explicitly `false`.
+ * @param {Iterable<unknown> | null | undefined} groups
+ * @param {{ includeCore?: boolean }} [options]
+ * @returns {Set<string> | null}
+ */
+export function expandToolGroupNames(groups, options = {}) {
+  if (groups === null || groups === undefined) return null;
+  const raw = [...groups];
+  if (!raw.length) return null;
+  /** @type {Set<string>} */
+  const allowed = new Set(options.includeCore === false ? [] : CORE_CORNERSTONE_TOOL_NAMES);
+  for (const group of raw) {
+    const name = String(group || "").trim().toLowerCase();
+    if (!name || (name !== "core" && !Object.hasOwn(PROGRESSIVE_TOOL_GROUPS, name))) {
+      throw new RangeError(`unknown tool group: ${name}`);
+    }
+    if (name === "core") {
+      for (const tool of CORE_CORNERSTONE_TOOL_NAMES) allowed.add(tool);
+      continue;
+    }
+    const groupTools = PROGRESSIVE_TOOL_GROUPS[/** @type {keyof typeof PROGRESSIVE_TOOL_GROUPS} */ (name)];
+    for (const tool of groupTools) allowed.add(tool);
+  }
+  return allowed;
 }
 
 /** @typedef {{ name?: string, description?: string, inputSchema?: Record<string, any>, outputSchema?: Record<string, any> }} ToolDefinition */

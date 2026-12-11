@@ -1,6 +1,6 @@
 import { buildContinuation, observationDiff, projectPostObservation } from "./computer-use-observation.mjs";
 import { buildRetryGuidance } from "./computer-use-policies.mjs";
-import { normalizeToolResult } from "../runtime/call-registry.mjs";
+import { normalizeToolResult } from "../core/errors.mjs";
 
 const WORST_CASE_SNAPSHOT_ID = `cu_${"A".repeat(80)}`;
 
@@ -75,7 +75,13 @@ export function fitActionResultToBudget({
     if (postCapture.observation?.surface === "browser") omitBrowserScreenshotForResultBudget(postCapture.observation);
     else if (postCapture.observation?.surface === "application") omitApplicationScreenshotForResultBudget(postCapture.observation);
     postCapture.imageContent = [];
-    const observedDiff = observationDiff(beforeObservation, postCapture.observation, beforePrivateState, postCapture.privateState);
+    const rawDiff = observationDiff(beforeObservation, postCapture.observation, beforePrivateState, postCapture.privateState);
+    const observedDiff = {
+      ...rawDiff,
+      ...(typeof result?.observed_diff?.screenshot_changed === "boolean"
+        ? { screenshot_changed: result.observed_diff.screenshot_changed }
+        : {}),
+    };
     const continuation = buildContinuation(
       beforeObservation, postCapture.observation, target, observedDiff, beforePrivateState, postCapture.privateState,
     );
@@ -109,7 +115,12 @@ export function fitActionResultToBudget({
 
 function compactActionSettlement(result) {
   const verification = result?.verification && typeof result.verification === "object" && !Array.isArray(result.verification)
-    ? { requested: result.verification.requested === true, matched: result.verification.matched === true, reason: boundedText(result.verification.reason, 200) }
+    ? {
+        requested: result.verification.requested === true,
+        matched: result.verification.matched === true,
+        ...(typeof result.verification.inconclusive === "boolean" ? { inconclusive: result.verification.inconclusive } : {}),
+        reason: boundedText(result.verification.reason, 200),
+      }
     : null;
   const postSnapshotId = typeof result?.post_snapshot_id === "string" ? result.post_snapshot_id : null;
   const retryGuidance = result?.retry_guidance && typeof result.retry_guidance === "object" && !Array.isArray(result.retry_guidance)
@@ -129,7 +140,7 @@ function compactActionSettlement(result) {
     post_screenshot_policy: result.post_screenshot_policy, post_screenshot_included: false,
     ...(result.post_screenshot_omitted_reason === RESULT_BUDGET_OMISSION_REASON ? { post_screenshot_omitted_reason: RESULT_BUDGET_OMISSION_REASON } : {}), post_observation: null,
     continuation: result.continuation && typeof result.continuation === "object" && !Array.isArray(result.continuation)
-      ? result.continuation
+      ? { ...result.continuation, reobserve_recommended: true }
       : postSnapshotId
         ? { available: true, snapshot_id: postSnapshotId, reobserve_recommended: true, reason: "post_observation_omitted_from_result_budget" }
         : { available: false, snapshot_id: null, reobserve_recommended: true, reason: "post_observation_unavailable" },

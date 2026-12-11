@@ -1,5 +1,5 @@
 import { normalizeAccountRole } from "./authority.ts";
-import { isLoopbackHost } from "../room/http.ts";
+import { isLoopbackHost } from "../core/http.ts";
 import type { AccountRecord, OAuthClient, OAuthCode, OAuthFailure, OAuthStore, OAuthToken } from "./state.ts";
 import { ACCOUNT_ID_PATTERN, AUTHORIZATION_CODE_PATTERN, AUTHORIZATION_IDENTITY_PATTERN, CLIENT_ID_PATTERN, JWK_THUMBPRINT_PATTERN, REFRESH_FAMILY_ID_PATTERN, TOKEN_HASH_PATTERN, hasOnlyRecordFields, OAUTH_ACCOUNT_FIELDS, OAUTH_CLIENT_FIELDS, OAUTH_CODE_FIELDS, OAUTH_FAILURE_FIELDS, OAUTH_STORE_FIELDS, OAUTH_TOKEN_FIELDS, MAX_OAUTH_REDIRECT_URIS, OAUTH_CLIENT_REGISTRATION_REVISION } from "./contracts.ts";
 

@@ -20,10 +20,15 @@ export const integrationContext = {
   pkg: { version: "3.0.0" },
   DAEMON_SESSION_IDENTITY: null,
   activeHttpRequests: new Set(),
+  mcpClientIp: "198.51.100.1",
 };
 
 export function configureWorkerIntegration(ctx) {
   Object.assign(integrationContext, ctx);
+}
+
+function setIntegrationMcpClientIp(ip) {
+  integrationContext.mcpClientIp = ip;
 }
 
 export let daemonInstanceSequence = 0;
@@ -262,6 +267,7 @@ function currentMcpHeaders(accessToken, method, name = "", version = "2026-07-28
     "content-type": "application/json",
     accept: "application/json, text/event-stream",
     authorization: `Bearer ${accessToken}`,
+    "cf-connecting-ip": integrationContext.mcpClientIp,
     "MCP-Protocol-Version": version,
     "Mcp-Method": method,
     ...(name ? { "Mcp-Name": encodeMcpHeaderValue(name) } : {}),
@@ -551,7 +557,7 @@ export {
   registerTestClient, issueAccountToken, connectDaemon, rejectedDaemonUpgradeStatus,
   sendDaemonHello, beginDaemonHello, completeDaemonProbe, completeDaemonProbeWithRevocations,
   nextDaemonInstanceId, defaultDaemonPolicy, waitForWsMessageSequence, captureWsMessageTypes,
-  waitForWsMessage, waitForWsClose, currentMcpHeaders, currentMcpRequest, currentMcpCall,
+  waitForWsMessage, waitForWsClose, setIntegrationMcpClientIp, currentMcpHeaders, currentMcpRequest, currentMcpCall,
   encodeMcpHeaderValue, toolCallRequest, daemonHttpExchange, callTool, callServerInfo,
   callToolsList, withTimeout, waitForWorker, adminRequest, stableFetch, stableFetchAttempt,
   readSseJsonRpcResponse, parseSseJsonRpcResponse, parseSseJsonMessages, readSseJsonMessages,

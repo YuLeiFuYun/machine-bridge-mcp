@@ -2,7 +2,7 @@ import policyContract from "../../shared/policy-contract.json" with { type: "jso
 import toolSecurityContract from "../../shared/tool-security-contract.json" with { type: "json" };
 import accessContract from "../../shared/access-contract.json" with { type: "json" };
 import toolCatalog from "../../shared/tool-catalog.json" with { type: "json" };
-import { policyAllowsAvailability, type DaemonPolicy } from "../room/policy.ts";
+import { policyAllowsAvailability, type DaemonPolicy } from "../core/policy.ts";
 
 type EffectivePolicy = {
   scope: "authenticated_account_effective_authority";

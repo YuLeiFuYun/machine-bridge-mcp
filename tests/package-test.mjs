@@ -148,7 +148,7 @@ try {
   }
   if (!record.files.some((item) => item.path === "src/local/automation/browser-operation-service.mjs")) throw new Error("npm package omitted browser operation semantics");
   if (!record.files.some((item) => item.path === "src/worker/index.ts")) throw new Error("npm package omitted the worker entrypoint");
-  for (const module of ["mcp/jsonrpc.ts", "room/websocket-protocol.ts", "mcp/http-contract.ts", "mcp/controller.ts", "mcp/tasks.ts", "mcp/prompts.ts", "mcp/task-store.ts", "mcp/response-stream.ts", "mcp/tool-call-dispatch.ts", "mcp/response-proxy.ts", "room/server-info.ts", "room/entry.ts", "daemon/registry.ts"]) {
+  for (const module of ["mcp/jsonrpc.ts", "core/websocket-protocol.ts", "mcp/http-contract.ts", "mcp/controller.ts", "mcp/tasks.ts", "mcp/prompts.ts", "mcp/task-store.ts", "mcp/response-stream.ts", "mcp/tool-call-dispatch.ts", "mcp/response-proxy.ts", "room/server-info.ts", "room/entry.ts", "daemon/registry.ts"]) {
     if (!record.files.some((item) => item.path === `src/worker/${module}`)) throw new Error(`npm package omitted extracted Worker protocol ${module}`);
   }
   for (const module of [
@@ -164,23 +164,28 @@ try {
   if (!record.files.some((item) => item.path === "src/shared/activation-recovery.mjs")) {
     throw new Error("npm package omitted shared activation recovery evidence contract");
   }
-  if (!record.files.some((item) => item.path === "src/worker/room/pending-calls.ts")) throw new Error("npm package omitted the worker pending calls module");
+  if (!record.files.some((item) => item.path === "src/worker/daemon/pending-calls.ts")) throw new Error("npm package omitted the worker pending calls module");
   if (!record.files.some((item) => item.path === "src/worker/daemon/liveness.ts")) throw new Error("npm package omitted the worker daemon liveness module");
-  if (!record.files.some((item) => item.path === "src/worker/room/policy.ts")) throw new Error("npm package omitted the worker policy module");
-  if (!record.files.some((item) => item.path === "src/worker/room/errors.ts")) throw new Error("npm package omitted the worker errors module");
+  if (!record.files.some((item) => item.path === "src/worker/core/policy.ts")) throw new Error("npm package omitted the worker policy module");
+  if (!record.files.some((item) => item.path === "src/worker/core/errors.ts")) throw new Error("npm package omitted the worker errors module");
   if (!record.files.some((item) => item.path === "src/worker/oauth/state.ts")) throw new Error("npm package omitted the worker oauth state module");
   if (!record.files.some((item) => item.path === "src/worker/oauth/controller.ts")) throw new Error("npm package omitted the Worker OAuth controller");
   if (!record.files.some((item) => item.path === "src/worker/oauth/authorization-page.ts")) throw new Error("npm package omitted the Worker OAuth authorization page module");
-  if (!record.files.some((item) => item.path === "src/worker/room/observability.ts")) throw new Error("npm package omitted the worker observability module");
-  if (!record.files.some((item) => item.path === "src/worker/room/http.ts")) throw new Error("npm package omitted the worker http module");
+  if (!record.files.some((item) => item.path === "src/worker/core/observability.ts")) throw new Error("npm package omitted the worker observability module");
+  if (!record.files.some((item) => item.path === "src/worker/core/http.ts")) throw new Error("npm package omitted the worker http module");
   if (record.files.some((item) => item.path.endsWith("worker-configuration.d.ts"))) throw new Error("npm package contains generated Worker type declarations");
   if (record.files.some((item) => item.path === "toolchain/worker-runtime-types-seed.b64")) throw new Error("npm package contains the development-only Worker runtime type seed");
-  if (!record.files.some((item) => item.path === "browser-extension/manifest.json")) throw new Error("npm package omitted the browser extension manifest");
-  if (!record.files.some((item) => item.path === "browser-extension/service-worker.js")) throw new Error("npm package omitted the browser extension service worker");
-  if (!record.files.some((item) => item.path === "browser-extension/broker-auth.js")) throw new Error("npm package omitted the browser extension broker authentication module");
-  if (!record.files.some((item) => item.path === "browser-extension/pairing-bootstrap.js")) throw new Error("npm package omitted the browser extension pairing bootstrap module");
-  if (!record.files.some((item) => item.path === "browser-extension/pairing.js")) throw new Error("npm package omitted the browser extension pairing content script");
-  if (!record.files.some((item) => item.path === "browser-extension/page-automation.js")) throw new Error("npm package omitted the browser page automation module");
+  for (const extensionFile of [
+    "manifest.json", "service-worker.js", "broker-auth.js", "broker-liveness.js",
+    "pairing-bootstrap.js", "pairing.js", "page-automation.js",
+    "browser-operation-contract.js", "browser-operations.js",
+    "browser-computer-actions.js", "browser-computer-observation.js", "browser-error-boundary.js",
+    "devtools-input.js", "devtools-observation.js", "devtools-session.js",
+  ]) {
+    if (!record.files.some((item) => item.path === `browser-extension/${extensionFile}`)) {
+      throw new Error(`npm package omitted browser-extension/${extensionFile}`);
+    }
+  }
   if (!record.files.some((item) => item.path === "docs/LOCAL_AUTOMATION.md")) throw new Error("npm package omitted local-automation guidance");
   if (!record.files.some((item) => item.path === "src/local/core/secure-file.mjs")) throw new Error("npm package omitted the shared secure-file primitive");
   if (!record.files.some((item) => item.path === "src/local/deploy/service-support.mjs")) throw new Error("npm package omitted identity-bound service-definition cleanup");

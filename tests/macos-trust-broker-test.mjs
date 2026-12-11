@@ -471,9 +471,11 @@ private struct OwnedTrustBrokerFixture {
         precondition(CFEqual(retained, software) && generationCount == 1)
         try deletePrivateKey(tag: "owned-fixture")
         precondition(deletionCount == 1)
-        let references = lastDelete?[kSecMatchItemList] as? [SecKey]
-        precondition(references?.count == 1 && CFEqual(references![0], software))
+        precondition(lastDelete?[kSecMatchItemList] == nil)
+        precondition(lastDelete?[kSecClass] as? String == kSecClassKey as String)
+        precondition(lastDelete?[kSecAttrApplicationTag] as? Data == Data("owned-fixture".utf8))
         precondition(lastDelete?[kSecAttrTokenID] as? String == kSecAttrTokenIDSecureEnclave as String)
+        precondition(lastDelete?[kSecUseDataProtectionKeychain] as? Bool == true)
         precondition(lastDelete?[kSecReturnRef] == nil && lastDelete?[kSecMatchLimit] == nil)
         let fixturePath = CommandLine.arguments[1]
         let file = URL(fileURLWithPath: fixturePath)

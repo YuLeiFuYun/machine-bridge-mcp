@@ -10,6 +10,8 @@ import { BrowserOperationService } from "../src/local/automation/browser-operati
 import { BridgeError } from "../src/local/core/errors.mjs";
 
 const contractSource = await readFile(new URL("../browser-extension/browser-operation-contract.js", import.meta.url), "utf8");
+const actionsSource = await readFile(new URL("../browser-extension/browser-computer-actions.js", import.meta.url), "utf8");
+const observationSource = await readFile(new URL("../browser-extension/browser-computer-observation.js", import.meta.url), "utf8");
 const source = await readFile(new URL("../browser-extension/browser-operations.js", import.meta.url), "utf8");
 
 await localServiceHashesReturnedScreenshotBytes();
@@ -2013,6 +2015,8 @@ function createContext(devtoolsObservation, overrides = {}) {
     console,
   });
   vm.runInContext(contractSource, context, { filename: "browser-operation-contract.js" });
+  vm.runInContext(actionsSource, context, { filename: "browser-computer-actions.js" });
+  vm.runInContext(observationSource, context, { filename: "browser-computer-observation.js" });
   vm.runInContext(source, context, { filename: "browser-operations.js" });
   return context;
 }

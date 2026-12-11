@@ -1,5 +1,5 @@
 import type { ValidatedAuthorization } from "./state.ts";
-import { escapeHtml, html, normalizeDisplayText, searchParamsEntries } from "../room/http.ts";
+import { escapeHtml, html, normalizeDisplayText, searchParamsEntries } from "../core/http.ts";
 
 const AUTHORIZATION_FIELDS = new Set([
   "response_type", "client_id", "redirect_uri", "code_challenge",

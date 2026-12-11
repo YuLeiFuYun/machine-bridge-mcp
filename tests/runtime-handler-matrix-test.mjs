@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LocalRuntime, runtimeToolHandlerNames } from "../src/local/runtime/runtime.mjs";
 import { bindRuntimeToolHandlers } from "../src/local/runtime/runtime-services.mjs";
-import { normalizeToolResult } from "../src/local/runtime/call-registry.mjs";
+import { normalizeToolResult } from "../src/local/core/errors.mjs";
 import { policyProfile } from "../src/local/runtime/observability.mjs";
 import { relayOwnerContext } from "./fixtures/authority-context.mjs";
 

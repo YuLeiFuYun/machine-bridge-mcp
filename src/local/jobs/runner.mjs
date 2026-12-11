@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, lstatSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
-import { executionEnv } from "../deploy/shell.mjs";
+import { executionEnv } from "../process/shell-exec.mjs";
 import { isStrictChildPath } from "../../shared/path-containment.mjs";
 import { attachChildProcessSettlement, childExitedBeforeTimeout } from "../process/settlement.mjs";
 import { terminateProcessTreeWithEscalation } from "../process/tree-facade.mjs";

@@ -8,6 +8,7 @@ export class ResilientRelayConnection {
   constructor(options = {}) {
     this.logger = options.logger || {};
     this.onReady = typeof options.onReady === "function" ? options.onReady : () => {};
+    this.onTransportHandover = typeof options.onTransportHandover === "function" ? options.onTransportHandover : () => {};
     this.onDisconnect = typeof options.onDisconnect === "function" ? options.onDisconnect : () => {};
     this.scheduler = options.scheduler || { setTimeout, clearTimeout };
     this.fallbackDelayMs = positiveInteger(options.fallbackDelayMs, relayContract.httpFallbackActivationDelayMs);
@@ -16,6 +17,7 @@ export class ResilientRelayConnection {
     this.startResolve = null;
     this.startPromise = null;
     this.fallbackTimer = null;
+    this.fallbackArmedTakeover = false;
     this.fallbackRecoveredOutageMs = 0;
     this.lastFallbackTakeoverMs = 0;
     this.lastFallbackTakeoverOutageNumber = 0;
@@ -193,7 +195,8 @@ export class ResilientRelayConnection {
 
   handleReady(transport, event) {
     if (this.closed) return;
-    const bridgeWasReady = this.activeTransport === "websocket" || this.activeTransport === "https";
+    const previousTransport = this.activeTransport;
+    const bridgeWasReady = previousTransport === "websocket" || previousTransport === "https";
     if (transport === "websocket") {
       this.activeTransport = "websocket";
       this.fallbackRecoveredOutageMs = 0;
@@ -213,7 +216,13 @@ export class ResilientRelayConnection {
     }
     this.startResolve?.(true);
     this.startResolve = null;
-    if (bridgeWasReady) return;
+    if (bridgeWasReady) {
+      if (transport === "websocket" && previousTransport === "https") {
+        try { this.onTransportHandover({ ...event, transport, previousTransport }); }
+        catch { /* Transport readiness is already committed; observer failure must not tear down the usable channel. */ }
+      }
+      return;
+    }
     try { this.onReady({ ...event, transport }); }
     catch { /* Transport readiness is already committed; observer failure must not tear down the usable channel. */ }
   }
@@ -289,9 +298,14 @@ export class ResilientRelayConnection {
       if (takeoverWebSocket) this.http.start({ takeoverWebSocket: true, takeoverWebSocketConnectionId });
       return;
     }
-    if (this.fallbackTimer) return;
+    if (this.fallbackTimer) {
+      if (!takeoverWebSocket || this.fallbackArmedTakeover) return;
+      this.clearFallbackTimer();
+    }
+    this.fallbackArmedTakeover = takeoverWebSocket;
     this.fallbackTimer = this.scheduler.setTimeout(() => {
       this.fallbackTimer = null;
+      this.fallbackArmedTakeover = false;
       if (this.closed || (!allowReadyWebSocket && this.websocket.status().ready === true)) return;
       this.http.start({ takeoverWebSocket, ...(takeoverWebSocket ? { takeoverWebSocketConnectionId } : {}) });
     }, Math.max(0, Number(delay) || 0));
@@ -302,6 +316,7 @@ export class ResilientRelayConnection {
     if (!this.fallbackTimer) return;
     this.scheduler.clearTimeout(this.fallbackTimer);
     this.fallbackTimer = null;
+    this.fallbackArmedTakeover = false;
   }
 }
 

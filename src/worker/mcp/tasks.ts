@@ -1,11 +1,11 @@
 import { MCP_MISSING_REQUIRED_CLIENT_CAPABILITY, completeResult } from "../../shared/mcp-protocol.mjs";
 import type { AuthorizedToken } from "../oauth/authority.ts";
-import { publicWorkerToolError, WorkerToolError } from "../room/errors.ts";
+import { publicWorkerToolError, WorkerToolError } from "../core/errors.ts";
 import { rpcError, rpcResult, textToolResult, type JsonRpcRequest } from "./jsonrpc.ts";
 import { McpTaskStore } from "./task-store.ts";
 import { isMcpTaskJobId, supportsMcpTasks, taskClientCapabilities, isMcpTaskAugmentedTool, isSeedableTaskJobStatus, isSuccessfulJobStatus, MCP_TASK_POLL_INTERVAL_MS, statusMessageFor, taskStatusForJob } from "../../shared/mcp-task-contract.mjs";
 import type { AuthorityRevocation } from "../../shared/authority-revocation.mjs";
-import { issueManagedJobCapability } from "../room/managed-job-contract.ts";
+import { issueManagedJobCapability } from "./managed-job-contract.ts";
 import type { McpTaskRecord } from "./task-store.ts";
 
 export type TaskToolInvoker = (input: {

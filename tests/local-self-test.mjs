@@ -3,7 +3,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { delimiter, join, win32 as winPath } from "node:path";
 import { fileURLToPath } from "node:url";
-import { runExecutable } from "../src/local/deploy/shell.mjs";
+import { runExecutable } from "../src/local/process/shell-exec.mjs";
 import { currentProcessStartTimeMs, sampleProcessStartTimesAsync } from "../src/local/process/identity.mjs";
 import { acquireDaemonLockWithTakeover, inspectWorkspaceDaemon, stopWorkspaceServiceDaemon, workspaceDaemonOwnsPlatformAutostart } from "../src/local/transport/daemon-process.mjs";
 import { acquireRuntimeStartServiceLock, assertNoActiveJobsForUninstall, cleanupRuntimeStartFailure, installAutostartBestEffort, isIdempotentDaemonOnlyStart, runtimeStartRequiresMachineServiceLock, isSupportedNodeVersion, isSupportedNpmVersion, npmVersionCommand, parseArgs, resolvePolicy, validateCommandOptions, validateLoggingOptions, validatePositionals, workerHealthUserReason } from "../src/local/cli/cli.mjs";
@@ -1622,18 +1622,18 @@ async function shellSelfTest() {
 async function workerSourceSelfTest() {
   const source = await readFile(new URL("../src/worker/index.ts", import.meta.url), "utf8");
   const workerModules = await Promise.all([
-    "room/pending-calls.ts",
-    "room/policy.ts",
-    "room/errors.ts",
-    "room/http.ts",
+    "daemon/pending-calls.ts",
+    "core/policy.ts",
+    "core/errors.ts",
+    "core/http.ts",
     "oauth/state.ts",
     "oauth/oauth-tokens.ts",
     "oauth/token-issuance.ts",
     "oauth/controller.ts",
     "oauth/authorization-page.ts",
     "oauth/authority-revocations.ts",
-    "room/observability.ts",
-    "room/tool-timeout.ts",
+    "core/observability.ts",
+    "core/tool-timeout.ts",
     "daemon/liveness.ts",
     "daemon/websocket-controller.ts",
     "daemon/sockets.ts",
@@ -1645,10 +1645,10 @@ async function workerSourceSelfTest() {
     "mcp/response-stream.ts",
     "mcp/response-proxy.ts",
     "room/server-info.ts",
-    "room/websocket-protocol.ts",
+    "core/websocket-protocol.ts",
   ].map((name) => readFile(new URL(`../src/worker/${name}`, import.meta.url), "utf8")));
   const combinedSource = [source, ...workerModules].join("\n");
-  for (const module of ["mcp/jsonrpc", "room/websocket-protocol"]) {
+  for (const module of ["mcp/jsonrpc", "core/websocket-protocol"]) {
     if (!source.includes(`./${module}.ts`)) throw new Error(`Worker index lost protocol boundary module: ${module}`);
   }
   const unawaitedAsyncRoutes = [

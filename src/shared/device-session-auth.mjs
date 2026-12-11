@@ -1,8 +1,13 @@
+// @ts-check
 import { canonicalTrustedOrigin } from "./trusted-origin.mjs";
 
 export const DEVICE_SESSION_CERTIFICATE_SCHEME = "device-session-certificate-v1";
 export const DEVICE_SESSION_MAX_LIFETIME_SECONDS = 24 * 60 * 60;
 
+/**
+ * @param {{ publicJwk?: unknown, workerOrigin?: unknown, server?: unknown, version?: unknown, rootKeyId?: unknown, issuedAt?: unknown, expiresAt?: unknown, nonce?: unknown }} [input]
+ * @returns {string}
+ */
 export function deviceSessionCertificateTranscript(input = {}) {
   const publicJwk = canonicalPublicJwk(input.publicJwk);
   return [
@@ -18,21 +23,28 @@ export function deviceSessionCertificateTranscript(input = {}) {
   ].join("\0");
 }
 
+/**
+ * @param {unknown} value
+ * @returns {{ crv: "P-256", kty: "EC", x: string, y: string }}
+ */
 export function canonicalPublicJwk(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("device session public key is invalid");
-  if (value.kty !== "EC" || value.crv !== "P-256" || typeof value.x !== "string" || typeof value.y !== "string" || value.d !== undefined) {
+  const jwk = /** @type {Record<string, unknown>} */ (value);
+  if (jwk.kty !== "EC" || jwk.crv !== "P-256" || typeof jwk.x !== "string" || typeof jwk.y !== "string" || jwk.d !== undefined) {
     throw new Error("device session public key is invalid");
   }
-  if (!/^[A-Za-z0-9_-]{42,44}$/.test(value.x) || !/^[A-Za-z0-9_-]{42,44}$/.test(value.y)) {
+  if (!/^[A-Za-z0-9_-]{42,44}$/.test(jwk.x) || !/^[A-Za-z0-9_-]{42,44}$/.test(jwk.y)) {
     throw new Error("device session public key is invalid");
   }
-  return { crv: "P-256", kty: "EC", x: value.x, y: value.y };
+  return { crv: "P-256", kty: "EC", x: jwk.x, y: jwk.y };
 }
 
+/** @param {unknown} value */
 function requiredOrigin(value) {
   return canonicalTrustedOrigin(value, "device session Worker origin is invalid");
 }
 
+/** @param {unknown} value @param {string} label @param {number} minimum @param {number} maximum */
 function requiredText(value, label, minimum, maximum) {
   if (typeof value !== "string" || value.length < minimum || value.length > maximum || /[\0\r\n]/.test(value)) {
     throw new Error(`device session ${label} is invalid`);
@@ -40,7 +52,8 @@ function requiredText(value, label, minimum, maximum) {
   return value;
 }
 
+/** @param {unknown} value @param {string} label */
 function requiredInteger(value, label) {
-  if (!Number.isSafeInteger(value) || value <= 0) throw new Error(`device session ${label} is invalid`);
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0) throw new Error(`device session ${label} is invalid`);
   return String(value);
 }

@@ -10,7 +10,7 @@ import { replaceFileAtomicallySync, createExclusiveFileSync, verifyExclusiveFile
 import { openRegularFileSync, readBoundedRegularFileSync, ensureOwnerOnlyDir, ownerOnlyFile, readBoundedRegularFileWithInfoSync, retryTransientMultipleLinksSync, inspectPathIfPresentSync } from "../core/secure-file.mjs";
 import { createPidLockOwner, isValidLockToken, isValidPidLockOwner, currentProcessStartTimeMs, inspectProcessInstance, processStartTimeMs } from "../process/identity.mjs";
 
-export const MANAGED_JOB_ID = /^job_[A-Za-z0-9_-]{24,}$/;
+export const MANAGED_JOB_ID = /^job_[A-Za-z0-9_-]{24,128}$/;
 
 export function resolveManagedJobDirectory(jobRoot, value, options = {}) {
   const id = String(value || "");

@@ -270,7 +270,7 @@ function lockIdentity(info, identity = filesystemIdentity(info, "process lock"))
 }
 
 function sameLockIdentity(left, right) {
-  return sameFilesystemIdentity(left, right) && left.size === right.size && left.mtimeMs === right.mtimeMs;
+  return sameFilesystemIdentity(left, right) && left.size === right.size && left.nlink === right.nlink && left.mtimeMs === right.mtimeMs;
 }
 
 function updateProcessLock(lockPath, token, patch) {

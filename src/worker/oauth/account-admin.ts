@@ -1,7 +1,7 @@
 import { ADMIN_AUTH_SCHEME, ADMIN_AUTH_TTL_SECONDS, adminAuthTranscript } from "../../shared/admin-auth.mjs";
 import type { AuthorityRevocation } from "../../shared/authority-revocation.mjs";
 import { decodeBase64Url, verifyDeviceSessionCertificate, verifyP256Signature } from "./device-session-verifier.ts";
-import { json, methodNotAllowed, parseRequestBody, readBoundedBytes } from "../room/http.ts";
+import { json, methodNotAllowed, parseRequestBody, readBoundedBytes } from "../core/http.ts";
 import { consumeBoundedNonce } from "./dpop.ts";
 import { accountByName, createAccount, publicAccount, replaceAccountPassword, revokeAccountCredentials, updateAccount, type AccountRecord, type OAuthStore } from "./state.ts";
 import { ACCOUNT_ID_PATTERN } from "./contracts.ts";

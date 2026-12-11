@@ -23,10 +23,11 @@ const LOCAL_DOMAIN_PURPOSES = new Map([
 ]);
 
 const WORKER_DOMAIN_PURPOSES = new Map([
+  ["core", "Shared Worker HTTP framing, errors, policy evaluation, observability, WebSocket protocol, and timeout budgets."],
   ["mcp", "MCP HTTP contract, JSON-RPC framing, tool catalog projection, SSE response proxy, and Jobs UI Monitor integration."],
   ["oauth", "OAuth 2.1/PKCE controller, client registration, DPoP proof verification, sharded token issuance, and account administration."],
-  ["daemon", "Connected daemon registry, channel readiness probing, ready waiters, and Worker-side continuity evidence."],
-  ["room", "BridgeRoom Durable Object fetch/alarm routing, pending-call lifecycle, policy enforcement, and server_info projections."],
+  ["daemon", "Connected daemon registry, pending-call lifecycle, channel readiness probing, ready waiters, and Worker-side continuity evidence."],
+  ["room", "BridgeRoom Durable Object fetch/alarm routing, hosted managed-job orchestration, and server_info projections."],
 ]);
 
 function walkFiles(dir, extensions) {

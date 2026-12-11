@@ -8,7 +8,6 @@ import { bindCallPrincipal, callIdsForAuthority, assertCallRegistryOpen, cancelA
 import { relevanceScore } from "../core/authority.mjs";
 import { findToolGroup } from "../../shared/tool-groups.mjs";
 import { toolDefinition, toolNamesForPolicy } from "../core/policy.mjs";
-import { Buffer } from "node:buffer";
 
 /** @param {unknown} maximumValue @param {unknown} reservedValue @param {Iterable<string>} [reservedTools] */
 export function callCapacityConfig(maximumValue, reservedValue, reservedTools = []) {
@@ -298,7 +297,7 @@ const ROUTES = Object.freeze([
   ]),
   route("browser", "Existing browser profile", [
     "browser_status", "browser_list_tabs", "browser_manage_tabs", "browser_get_source", "browser_inspect_page",
-    "browser_wait", "browser_action", "browser_fill_form", "browser_screenshot", "browser_upload_files",
+    "browser_wait", "browser_action", "browser_fill_form", "browser_screenshot", "browser_upload_files", "browser_network_log",
   ], "Use the paired daily browser for authenticated websites, complex forms, DOM inspection, and actions that depend on the user's existing session.", [
     "browser", "website", "web page", "tab", "dom", "form", "login", "authenticated", "chrome", "网页", "浏览器", "网站", "标签页", "表单", "登录",
   ]),
@@ -516,55 +515,4 @@ function publicRoute(routeValue, availableRouteIds) {
 /** @param {unknown[]} values */
 function unique(values) {
   return [...new Set(values.map((value) => String(value || "")).filter(Boolean))];
-}
-export const MAX_TOOL_RESULT_BYTES = 7 * 1024 * 1024;
-
-/**
- * @param {unknown} value
- * @param {{ maximumBytes?: number }} [options]
- */
-export function normalizeToolResult(value, options = {}) {
-  const maximumBytes = positiveInteger(options.maximumBytes, MAX_TOOL_RESULT_BYTES);
-  let serialized;
-  try {
-    serialized = JSON.stringify(value, rejectUnsupportedJsonValue);
-  } catch (error) {
-    if (error instanceof BridgeError) throw error;
-    throw new BridgeError("internal_error", "tool returned a result that could not be serialized", {
-      cause: error instanceof Error ? error : undefined,
-      expose: false,
-    });
-  }
-  if (typeof serialized !== "string") {
-    throw new BridgeError("internal_error", "tool returned an unsupported result", { expose: false });
-  }
-  const bytes = Buffer.byteLength(serialized);
-  if (bytes > maximumBytes) {
-    throw new BridgeError("limit_exceeded", "tool result exceeded the relay response limit", {
-      retryable: false,
-      details: { maximum_bytes: maximumBytes, actual_bytes: bytes },
-    });
-  }
-  try {
-    return Object.freeze({ value: JSON.parse(serialized), bytes });
-  } catch (error) {
-    throw new BridgeError("internal_error", "tool result normalization failed", {
-      cause: error instanceof Error ? error : undefined,
-      expose: false,
-    });
-  }
-}
-
-/**
- * @param {string} _key
- * @param {unknown} current
- */
-function rejectUnsupportedJsonValue(_key, current) {
-  if (typeof current === "bigint" || typeof current === "function" || typeof current === "symbol" || typeof current === "undefined") {
-    throw new BridgeError("internal_error", "tool returned a non-JSON value", { expose: false });
-  }
-  if (typeof current === "number" && !Number.isFinite(current)) {
-    throw new BridgeError("internal_error", "tool returned a non-finite number", { expose: false });
-  }
-  return current;
 }

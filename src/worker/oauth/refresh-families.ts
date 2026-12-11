@@ -1,6 +1,9 @@
 import { emptyOAuthRefreshStore, isCurrentOAuthRefreshStore, type ConsumedOAuthRefreshToken, type OAuthRefreshStore, type OAuthRefreshToken, type OAuthStore } from "./state.ts";
-import { HttpError } from "../room/http.ts";
-import { hasOnlyRecordFields, OAUTH_CONSUMED_REFRESH_FIELDS, OAUTH_REFRESH_TOKEN_FIELDS, OAUTH_REVOKED_REFRESH_FAMILY_FIELDS } from "./contracts.ts";
+import { HttpError } from "../core/http.ts";
+import {
+  hasOnlyRecordFields, OAUTH_CONSUMED_REFRESH_FIELDS, OAUTH_REFRESH_FAMILY_AUTHORITY_FIELDS,
+  OAUTH_REFRESH_TOKEN_FIELDS, OAUTH_REVOKED_REFRESH_FAMILY_FIELDS,
+} from "./contracts.ts";
 import { loadConsumedRefreshShards, OAUTH_REFRESH_STORE_KEY, oauthRefreshPersistenceEntries, saveOAuthRefreshStore, refreshFamilyAuthority } from "./token-issuance.ts";
 import { putWithAuthorityRevocations } from "./authority-revocations.ts";
 import type { AuthorityRevocation } from "../../shared/authority-revocation.mjs";
@@ -80,6 +83,7 @@ export async function loadOAuthRefreshStore(
   }
   const revocations: AuthorityRevocation[] = [];
   if (pruneOAuthRefreshReplayState(store, oauthStore, revocations)) changed = true;
+  if (pruneFamilyAuthorities(store)) changed = true;
   if (revocations.length > 0) {
     await putWithAuthorityRevocations(storage, { oauth: oauthStore, ...oauthRefreshPersistenceEntries(store) }, revocations);
   } else if (changed) await saveOAuthRefreshStore(storage, store);
@@ -110,6 +114,11 @@ export function recordConsumedRefreshToken(
     source: { ...source },
     access_scope: accessScope,
   };
+  (store.family_authorities ??= {})[source.family_id] = {
+    account_id: source.account_id,
+    account_version: source.account_version,
+    client_id: source.client_id,
+  };
   const revocations: AuthorityRevocation[] = [];
   pruneOAuthRefreshReplayState(store, oauthStore, revocations);
   return revocations;
@@ -138,12 +147,15 @@ export function pruneOAuthRefreshReplayState(
   ));
   while (consumed.length > MAX_CONSUMED_REFRESH_TOKENS) {
     const [tokenHash, marker] = consumed.shift()!;
-    const authority = oauthStore ? refreshFamilyAuthority(marker.source, oauthStore, store.tokens, marker.family_id) : undefined;
+    const authority = oauthStore
+      ? refreshFamilyAuthority(marker.source, oauthStore, store.tokens, marker.family_id, store.family_authorities?.[marker.family_id])
+      : undefined;
     if (authority) revocations.push(authority);
     revokeRefreshFamilyRecords(oauthStore, store, marker.family_id, marker.expires_at);
     delete store.consumed[tokenHash];
     changed = true;
   }
+  if (pruneFamilyAuthorities(store)) changed = true;
   const revoked = Object.entries(store.revoked_families).sort((left, right) => (
     left[1].expires_at - right[1].expires_at || left[0].localeCompare(right[0])
   ));
@@ -187,6 +199,21 @@ function validRefreshStoreRecords(store: OAuthRefreshStore): boolean {
     && ((token.source === undefined && token.retry_until === undefined && token.retry_issues === undefined)
       || (token.source !== undefined && token.retry_until !== undefined && token.retry_issues !== undefined
         && token.source.family_id === token.family_id))
+  )) && (store.family_authorities === undefined || (
+    plainRecord(store.family_authorities)
+    && Object.keys(store.family_authorities).length <= MAX_CONSUMED_REFRESH_TOKENS
+    && Object.entries(store.family_authorities).every(([familyId, auth]) => (
+      FAMILY_ID_PATTERN.test(familyId)
+      && plainRecord(auth)
+      && hasOnlyRecordFields(auth, OAUTH_REFRESH_FAMILY_AUTHORITY_FIELDS)
+      && typeof auth.account_id === "string"
+      && /^acct_[A-Za-z0-9_-]{20,96}$/.test(auth.account_id)
+      && typeof auth.account_version === "number"
+      && Number.isSafeInteger(auth.account_version)
+      && auth.account_version > 0
+      && typeof auth.client_id === "string"
+      && /^mcp_client_[A-Za-z0-9_-]{43}$/.test(auth.client_id)
+    ))
   )) && Object.entries(store.revoked_families).every(([familyId, value]) => (
     FAMILY_ID_PATTERN.test(familyId)
     && plainRecord(value)
@@ -256,6 +283,26 @@ export function revokeOAuthRefreshFamily(
 ): void {
   revokeRefreshFamilyRecords(oauthStore, refreshStore, familyId, expiresAt);
   pruneOAuthRefreshReplayState(refreshStore, oauthStore);
+  pruneFamilyAuthorities(refreshStore);
+}
+
+function pruneFamilyAuthorities(store: OAuthRefreshStore): boolean {
+  if (!store.family_authorities) return false;
+  const activeFamilies = new Set<string>();
+  for (const token of Object.values(store.consumed)) activeFamilies.add(token.family_id);
+  for (const token of Object.values(store.tokens)) activeFamilies.add(token.family_id);
+  let changed = false;
+  for (const familyId of Object.keys(store.family_authorities)) {
+    if (!activeFamilies.has(familyId)) {
+      delete store.family_authorities[familyId];
+      changed = true;
+    }
+  }
+  if (Object.keys(store.family_authorities).length === 0) {
+    delete store.family_authorities;
+    changed = true;
+  }
+  return changed;
 }
 
 function revokeRefreshFamilyRecords(

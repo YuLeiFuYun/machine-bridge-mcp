@@ -13,8 +13,12 @@ No transport is treated as a sandbox. Both transports invoke the same local runt
 
 Three separately deployable pieces share one authority model. The Worker holds no workspace
 state, the daemon trusts no network peer, and a host client never gains authority by caching a
-contract. [Component reference](architecture/components.md) owns the per-module responsibilities
-and split boundaries; this section keeps only the shape.
+contract. Local (`src/local`, 12 domains) and Worker (`src/worker`, 5 domains with `core/`)
+enforce strict acyclic domain DAGs; the browser extension separates `browser-computer-actions.js`
+and `browser-computer-observation.js` from `browser-operations.js`; `ToolExecutor` supports
+composable middleware hooks, information-flow labels, and opt-in taint gating; and `policy.mjs`
+supports optional `toolGroups` projection. [Component reference](architecture/components.md) owns
+per-module responsibilities and split boundaries.
 
 ```mermaid
 flowchart LR
@@ -51,8 +55,8 @@ flowchart LR
   CLI --> S[Autostart provider]
 ```
 
-Remote OAuth binds each code, access token, and refresh token to a named Machine Bridge account, account version, and role, so accounts are independent application-level authorization principals.
-The Worker intersects that role with the connected daemon policy, and the local runtime enforces the relayed authorization again.
+Remote OAuth binds codes, access tokens, and refresh tokens to a named account, version, and role.
+Worker and local runtime intersect that role with daemon policy and clamp non-owner remote sessions to `execMode: "off"`.
 This distinction is not operating-system tenancy: every account still reaches one daemon, workspace, browser profile, and OS user authority.
 Local stdio access relies on the local process and configuration boundary.
 A connector host can independently present a smaller tool subset to a session; this post-relay filtering is outside the protocol state visible to Machine Bridge.
@@ -63,7 +67,7 @@ Processes retain local-user authority and can escape workspace constraints throu
 
 1. The MCP client discovers protected-resource and authorization-server metadata.
 2. It dynamically registers bounded redirect metadata.
-Per-source throttling counts only registrations that have not yet completed authorization, while a separate global cap bounds all retained clients.
+Per-network-source admission runs before shared stateful and global limits; uncompleted registrations are throttled per source under a separate global client cap.
 3. The Worker validates authorization parameters before displaying a password form.
 4. The user verifies client name and redirect URI and enters a Machine Bridge account name and password.
 5. The Worker creates a five-minute code bound to client, redirect, resource, normalized scope, and PKCE challenge.

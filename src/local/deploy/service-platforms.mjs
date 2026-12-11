@@ -39,13 +39,14 @@ export function windowsLauncherContent(spec) {
 
 export function windowsTaskAction(launcherPath) {
   const action = String(launcherPath);
-  if (action.includes("\0") || /[\r\n]/.test(action)) throw new Error("Windows autostart launcher path contains a prohibited control character");
+  if (action.includes("\0") || /[\r\n"]/.test(action)) throw new Error("Windows autostart launcher path contains a prohibited control character");
   if (!path.isAbsolute(action) && !path.win32.isAbsolute(action)) throw new Error("Windows autostart launcher path must be absolute");
   if (action.includes("%")) throw new Error("Windows autostart launcher path must not contain a percent sign because Task Scheduler may expand it as an environment variable");
-  if (action.length > WINDOWS_TASK_COMMAND_MAX_CHARS) {
+  const formatted = /\s/.test(action) ? `"${action}"` : action;
+  if (formatted.length > WINDOWS_TASK_COMMAND_MAX_CHARS) {
     throw new Error(`Windows autostart action exceeds the ${WINDOWS_TASK_COMMAND_MAX_CHARS}-character Task Scheduler limit; use the default state directory or a shorter --state-dir`);
   }
-  return action;
+  return formatted;
 }
 
 export function windowsCommandLineArgument(value) {
@@ -58,7 +59,9 @@ export function windowsCommandLineArgument(value) {
 }
 
 export function windowsBatchArgument(value) {
-  return windowsCommandLineArgument(value).replaceAll("%", "%%");
+  const text = String(value);
+  if (text.includes('"')) throw new Error("Windows batch argument must not contain embedded double quotes");
+  return windowsCommandLineArgument(text).replaceAll("%", "%%");
 }
 export const WINDOWS_TASK = "MachineBridgeMCP";
 

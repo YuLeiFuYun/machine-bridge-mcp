@@ -1,3 +1,4 @@
+// @ts-check
 import { sensitiveValuePattern } from "./sensitive-value-patterns.mjs";
 
 const SECRET_VALUE = /\b(?:account_admin|daemon_secret|token_version|mcp_family|mcp_client|acct)_[A-Za-z0-9_-]+(?![A-Za-z0-9_-])/g;
@@ -21,6 +22,7 @@ const PRIVATE_KEY_HEADER = sensitiveValuePattern("privateKeyHeader");
 const PRIVATE_KEY_BLOCK = /-----BEGIN\s+((?:(?:OPENSSH|RSA|EC|DSA|ENCRYPTED)\s+)?PRIVATE\s+KEY)-----[\s\S]*?(?:-----END\s+\1-----|$)/g;
 const SENSITIVE_FIELD_NAME = /(?:authorization|cookie|password|passwd|secret|token|verifier|proof|credential|(?:account|client|family)[._-]?id|(?:api|private|access|signing)[._-]?key|(?:^|[._-])key(?:$|[._-]))/i;
 
+/** @param {unknown} value @returns {boolean} */
 export function isSensitiveLogFieldName(value) {
   let name;
   try { name = String(value ?? "").replace(/([a-z0-9])([A-Z])/g, "$1_$2"); }
@@ -28,6 +30,11 @@ export function isSensitiveLogFieldName(value) {
   return SENSITIVE_FIELD_NAME.test(name);
 }
 
+/**
+ * @param {unknown} value
+ * @param {{ maxChars?: number, homePaths?: string[] }} [options]
+ * @returns {string}
+ */
 export function sanitizePortableLogText(value, options = {}) {
   let raw;
   try {
@@ -73,6 +80,7 @@ export function sanitizePortableLogText(value, options = {}) {
   return sanitized.length > limit ? `${sanitized.slice(0, limit - 1)}…` : sanitized;
 }
 
+/** @param {string} match @param {string} delimiter @param {string} name @returns {string} */
 function redactUrlParameter(match, delimiter, name) {
   let decoded;
   try { decoded = decodeURIComponent(name.replace(/\+/g, " ")); }

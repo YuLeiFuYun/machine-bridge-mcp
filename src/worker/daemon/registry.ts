@@ -3,7 +3,7 @@ import type { DaemonChannel, ReadyDaemonRegistry, DaemonAttachment } from "./cha
 import { DaemonHttpChannel, DaemonHttpRegistry } from "./http-channel.ts";
 import { DaemonLastObservation, type LastDaemonObservation, readyDaemonChannels } from "./channel.ts";
 import { DaemonSocketRegistry, type DaemonSocketCleanup } from "./sockets.ts";
-import type { DaemonPolicy } from "../room/policy.ts";
+import type { DaemonPolicy } from "../core/policy.ts";
 import type { DaemonRelayDiagnostics } from "./relay-diagnostics.ts";
 import { DAEMON_LIVENESS_TIMEOUT_MS, DAEMON_READY_TIMEOUT_MS } from "./liveness.ts";
 import relayContract from "../../shared/relay-contract.json" with { type: "json" };

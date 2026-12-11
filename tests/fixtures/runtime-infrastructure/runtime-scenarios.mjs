@@ -4,7 +4,7 @@ import { BridgeError, actionableGuidance, errorCode, publicError } from "../../.
 import { CallRegistry } from "../../../src/local/runtime/call-registry.mjs";
 import { RuntimeObservability } from "../../../src/local/runtime/observability.mjs";
 import { ToolExecutor, composeMiddleware } from "../../../src/local/runtime/tool-executor.mjs";
-import { MAX_TOOL_RESULT_BYTES, normalizeToolResult } from "../../../src/local/runtime/call-registry.mjs";
+import { MAX_TOOL_RESULT_BYTES, normalizeToolResult } from "../../../src/local/core/errors.mjs";
 import { LocalRuntime } from "../../../src/local/runtime/runtime.mjs";
 import { FileMutationCoordinator } from "../../../src/local/core/filesystem-identity.mjs";
 import { DIRECTORY_METADATA_BATCH_SIZE, directoryEntriesWithMetadata } from "../../../src/local/core/filesystem-identity.mjs";

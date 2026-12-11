@@ -93,6 +93,9 @@
       return "snapshot ref identity changed before dispatch; observe again";
     }
     if (message.startsWith("snapshot_backend_geometry_unavailable_before_dispatch")
+        || message.startsWith("snapshot_backend_drag_geometry_unavailable_before_dispatch")
+        || message.startsWith("snapshot_backend_scroll_geometry_unavailable_before_dispatch")
+        || message.startsWith("snapshot_backend_checked_state_unavailable_before_dispatch")
         || message.startsWith("snapshot_backend_trusted_input_unavailable_before_dispatch")) {
       return "snapshot backend trusted input unavailable before dispatch";
     }

@@ -218,7 +218,7 @@
         ...(includePrivateHistory ? { _machine_history_entry_key: historyEntryKey() } : {}),
         title: boundedPageText(document.title, 1000),
         url: safePageUrl(location.href),
-        language: boundedPageText(document.documentElement.lang, 100),
+        language: boundedPageText(document.documentElement?.lang, 100),
         ready_state: document.readyState,
         forms: formCount,
         open_shadow_roots: Math.max(0, scan.roots.length - 1),
@@ -328,10 +328,23 @@
     if (x === null || y === null || width === null || height === null || x < 0 || y < 0 || x >= width || y >= height) {
       throw new Error("visual point is outside the current viewport");
     }
-    const raw = document.elementFromPoint(x, y);
+    const raw = deepElementFromPoint(x, y);
     if (!raw) return { point: { x, y }, hit: null };
     const target = isInteractiveElement(raw) ? raw : raw.closest?.(INTERACTIVE_SELECTOR) || raw;
     return { point: { x, y }, hit: describeElement(target, 0, false), raw_tag: String(raw.tagName || "").toLowerCase() };
+  }
+
+  function deepElementFromPoint(x, y) {
+    if (typeof document.elementFromPoint !== "function") return null;
+    let current = document.elementFromPoint(x, y);
+    let depth = 0;
+    while (current && current.shadowRoot && typeof current.shadowRoot.elementFromPoint === "function" && depth < 16) {
+      const nested = current.shadowRoot.elementFromPoint(x, y);
+      if (!nested || nested === current) break;
+      current = nested;
+      depth += 1;
+    }
+    return current;
   }
 
   function exactFiniteNumber(value) {
@@ -572,8 +585,7 @@
           const form = field?.form || field?.closest?.("form") || deepQuerySelectorAll("form", 1)[0];
           if (!form) throw new Error("no form or submit control found");
           submissionStarted = true;
-          if (typeof form.requestSubmit === "function") form.requestSubmit();
-          else form.submit();
+          submitFormElement(form);
         }
       } catch (error) {
         if (submissionStarted || results.length > 0) throw domMutationUnknown("form_submission", error);
@@ -780,11 +792,13 @@
   }
 
   function receivesPointerEvents(element, point) {
-    const hit = document.elementFromPoint(point.x, point.y);
+    const hit = deepElementFromPoint(point.x, point.y);
     if (!hit) return false;
     if (hit === element || element.contains?.(hit)) return true;
+    const hitSurfaces = targetSurfaces(hit);
+    if (hitSurfaces.slice(1).some((host) => host === element || element.contains?.(host))) return true;
     const surfaces = targetSurfaces(element);
-    return surfaces.slice(1).some((host) => host === hit);
+    return typeof hit.shadowRoot?.elementFromPoint !== "function" && surfaces.slice(1).some((host) => host === hit);
   }
 
   function targetSurfaces(element) {
@@ -848,7 +862,7 @@
         const form = element.form || element.closest("form");
         if (!form) throw new Error("matched element is not associated with a form");
         mutationStarted = true;
-        if (typeof form.requestSubmit === "function") form.requestSubmit(); else form.submit();
+        submitFormElement(form);
         return true;
       }
       if (wanted !== null) {
@@ -1092,33 +1106,71 @@
     return text;
   }
 
+  function submitFormElement(form) {
+    const FormCtor = form?.ownerDocument?.defaultView?.HTMLFormElement || globalThis.HTMLFormElement;
+    if (typeof FormCtor === "function" && form instanceof FormCtor) {
+      if (typeof FormCtor.prototype?.requestSubmit === "function") {
+        FormCtor.prototype.requestSubmit.call(form);
+        return;
+      }
+      if (typeof FormCtor.prototype?.submit === "function") {
+        FormCtor.prototype.submit.call(form);
+        return;
+      }
+    }
+    if (typeof form.requestSubmit === "function") form.requestSubmit();
+    else form.submit();
+  }
+
+  function collectOpenShadowRoots(currentRoot, roots, seenRoots, visitedBudget) {
+    const elementWalker = document.createTreeWalker(currentRoot, globalThis.NodeFilter?.SHOW_ELEMENT || 1);
+    let element;
+    while ((element = elementWalker.nextNode())) {
+      if (visitedBudget.visited >= MAX_SCAN_NODES) return true;
+      visitedBudget.visited += 1;
+      if (element.shadowRoot && !seenRoots.has(element.shadowRoot)) {
+        if (roots.length >= MAX_SHADOW_ROOTS + 1) return true;
+        seenRoots.add(element.shadowRoot);
+        roots.push(element.shadowRoot);
+      }
+    }
+    return false;
+  }
+
   function pageContainsText(value) {
     const needle = normalizedText(value);
     if (!needle) return { found: true, truncated: false, scanned_chars: 0 };
-    const root = document.body || document.documentElement;
-    if (!root) return { found: false, truncated: false, scanned_chars: 0 };
+    const startRoot = document.body || document.documentElement;
+    if (!startRoot) return { found: false, truncated: false, scanned_chars: 0 };
     if (typeof document.createTreeWalker !== "function") {
-      const text = boundedPageText(root.textContent || root.innerText, MAX_WAIT_TEXT_CHARS);
-      return { found: normalizedText(text).includes(needle), truncated: String(root.textContent || root.innerText || "").length > text.length, scanned_chars: text.length };
+      const text = boundedPageText(startRoot.textContent || startRoot.innerText, MAX_WAIT_TEXT_CHARS);
+      return { found: normalizedText(text).includes(needle), truncated: String(startRoot.textContent || startRoot.innerText || "").length > text.length, scanned_chars: text.length };
     }
-    const walker = document.createTreeWalker(root, globalThis.NodeFilter?.SHOW_TEXT || 4);
+    const roots = [startRoot];
+    const seenRoots = new Set(roots);
+    const visitedBudget = { visited: 0 };
     let haystack = "";
     let truncated = false;
     let scannedChars = 0;
-    let node;
-    while ((node = walker.nextNode())) {
-      const remaining = MAX_WAIT_TEXT_CHARS - scannedChars;
-      if (remaining <= 0) { truncated = true; break; }
-      const raw = String(node.data || "");
-      const boundedRaw = raw.slice(0, remaining);
-      scannedChars += boundedRaw.length;
-      const chunk = normalizedText(boundedRaw);
-      if (chunk) {
-        haystack = haystack ? `${haystack} ${chunk}` : chunk;
-        if (haystack.includes(needle)) return { found: true, truncated: raw.length > boundedRaw.length, scanned_chars: scannedChars };
-        if (haystack.length > needle.length * 2 + 4096) haystack = haystack.slice(-(needle.length + 4096));
+    for (let rootIndex = 0; rootIndex < roots.length; rootIndex += 1) {
+      const currentRoot = roots[rootIndex];
+      if (collectOpenShadowRoots(currentRoot, roots, seenRoots, visitedBudget)) truncated = true;
+      const walker = document.createTreeWalker(currentRoot, globalThis.NodeFilter?.SHOW_TEXT || 4);
+      let node;
+      while ((node = walker.nextNode())) {
+        const remaining = MAX_WAIT_TEXT_CHARS - scannedChars;
+        if (remaining <= 0) return { found: false, truncated: true, scanned_chars: MAX_WAIT_TEXT_CHARS };
+        const raw = String(node.data || "");
+        const boundedRaw = raw.slice(0, remaining);
+        scannedChars += boundedRaw.length;
+        const chunk = normalizedText(boundedRaw);
+        if (chunk) {
+          haystack = haystack ? `${haystack} ${chunk}` : chunk;
+          if (haystack.includes(needle)) return { found: true, truncated: truncated || raw.length > boundedRaw.length, scanned_chars: scannedChars };
+          if (haystack.length > needle.length * 2 + 4096) haystack = haystack.slice(-(needle.length + 4096));
+        }
+        if (raw.length > boundedRaw.length) return { found: false, truncated: true, scanned_chars: Math.min(MAX_WAIT_TEXT_CHARS, scannedChars) };
       }
-      if (raw.length > boundedRaw.length) { truncated = true; break; }
     }
     return { found: haystack.includes(needle), truncated, scanned_chars: Math.min(MAX_WAIT_TEXT_CHARS, scannedChars) };
   }

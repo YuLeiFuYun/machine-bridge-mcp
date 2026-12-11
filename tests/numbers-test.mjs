@@ -15,6 +15,7 @@ test("shared integer normalization helpers normalize, clamp, and reject malforme
   assert.equal(clampInteger(1.5, 3, 1, 10), 3);
   assert.equal(clampInteger(undefined, 3, 1, 10), 3);
   assert.equal(positiveInteger("7.9", 4), 7);
+  assert.equal(positiveInteger(0.5, 4), 4);
   assert.equal(positiveInteger(0, 4), 4);
   assert.equal(nonNegativeInteger("-1", 4), 4);
   assert.equal(nonNegativeInteger("2.9", 4), 2);

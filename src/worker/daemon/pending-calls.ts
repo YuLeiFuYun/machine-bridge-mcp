@@ -1,8 +1,8 @@
 import { toolCallCapacityConfig, type ToolCallCapacityConfig, toolCallAdmission, CONTROL_PLANE_TOOL_NAMES, toolCallCapacityUsage, type ToolCallAdmission } from "../../shared/tool-call-capacity.mjs";
 import relayContract from "../../shared/relay-contract.json" with { type: "json" };
 import { recordMatchesAuthorityRevocation, type AuthorityRevocation } from "../../shared/authority-revocation.mjs";
-import type { DaemonChannel } from "../daemon/channel.ts";
-import { WorkerToolError } from "./errors.ts";
+import type { DaemonChannel } from "./channel.ts";
+import { WorkerToolError } from "../core/errors.ts";
 
 type PendingCallRegistryOptions = PendingCallDeadlineOptions & {
   reservedCapacity?: number;

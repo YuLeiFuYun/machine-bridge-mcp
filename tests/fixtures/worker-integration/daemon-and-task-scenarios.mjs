@@ -8,7 +8,7 @@ import { MCP_TOOL_LIST_SUBSCRIPTION_LEASE_MS } from "../../../src/worker/mcp/sub
 import {
   connectDaemon, rejectedDaemonUpgradeStatus, sendDaemonHello, beginDaemonHello,
   completeDaemonProbe, completeDaemonProbeWithRevocations, callToolsList, callTool,
-  callServerInfo, waitForWsMessage, waitForWsClose, waitForWsMessageSequence,
+  callServerInfo, waitForWsMessage, waitForWsClose, waitForWsMessageSequence, setIntegrationMcpClientIp,
   captureWsMessageTypes, currentMcpHeaders, currentMcpRequest, currentMcpCall,
   toolCallRequest, daemonHttpExchange, adminRequest, stableFetch, fetchJson, readSseJsonMessages, readSseJsonRpcResponse, assert, sleep, defaultDaemonPolicy, nextDaemonInstanceId
 } from "./common.mjs";
@@ -26,6 +26,7 @@ export async function runDaemonAndTaskScenarios(context, authState) {
   } = authState;
   let { logs } = context;
 
+  setIntegrationMcpClientIp("198.51.100.2");
   const oneTimePreflightHeaders = createDaemonPreflightHeaders(
     DAEMON_SESSION_IDENTITY,
     base,
@@ -968,8 +969,8 @@ export async function runDaemonAndTaskScenarios(context, authState) {
     && !idlessMessages.stop().includes("tool_call"),
   "Worker accepted tools/call as a notification or dispatched it without a request id");
 
-  // Keep this long integration suite from turning the production per-credential 120/60s limiter into a CI timing oracle.
-  // Rate-limit keys/429 behavior have dedicated tests; this phase only needs the same owner authority on fresh credentials.
+  // Keep this long integration suite from turning the production per-credential or per-network 120/60s limiters into a CI timing oracle.
+  // Rate-limit keys/429 behavior have dedicated tests; this phase only needs the same owner authority on fresh credentials and client IP.
   const ownerPhaseRefresh = await fetchJson(`${base}/oauth/token`, {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
@@ -987,6 +988,7 @@ export async function runDaemonAndTaskScenarios(context, authState) {
     && ownerPhaseRefresh.body.refresh_token !== ownerRefreshToken,
   "owner phase-boundary refresh did not rotate the integration credentials");
   ownerAccessToken = ownerPhaseRefresh.body.access_token;
+  setIntegrationMcpClientIp("198.51.100.3");
 
   const activeTools = await callToolsList(base, ownerAccessToken, 26);
   assert(JSON.stringify(activeTools.map((tool) => tool.name).sort()) === JSON.stringify(stableOwnerToolNames),

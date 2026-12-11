@@ -66,6 +66,10 @@ export default [
         importScripts: "readonly",
       },
     },
-    rules: correctnessRules,
+    rules: {
+      ...correctnessRules,
+      "complexity": ["error", 45],
+      "max-lines-per-function": ["error", { max: 180, skipBlankLines: true, skipComments: true, IIFEs: false }],
+    },
   },
 ];

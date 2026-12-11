@@ -2,7 +2,9 @@ import { JWK_THUMBPRINT_PATTERN } from "./contracts.ts";
 
 const DPOP_WINDOW_SECONDS = 5 * 60;
 
-const MAX_DPOP_JTIS = 4096;
+const MAX_DPOP_JTIS = 256;
+
+const NONCE_CLOCK_SKEW_SLACK_SECONDS = 300;
 
 export interface VerifiedDpopProof {
   jkt: string;
@@ -43,7 +45,7 @@ export async function verifyDpopProof(input: {
   const expectedMethod = (input.expectedMethod || input.request.method).toUpperCase();
   try {
     if (payload.htm !== expectedMethod
-        || normalizedHtu(payload.htu) !== normalizedHtu(input.expectedUrl || input.request.url)) return null;
+        || normalizedHtu(payload.htu, false) !== normalizedHtu(input.expectedUrl || input.request.url)) return null;
   } catch { return null; }
   const jkt = await jwkThumbprint(publicJwk);
   if (input.expectedJkt && (!JWK_THUMBPRINT_PATTERN.test(input.expectedJkt) || input.expectedJkt !== jkt)) return null;
@@ -76,20 +78,29 @@ export async function verifyDpopProof(input: {
   };
 }
 
+export async function dpopJtiStorageKey(jkt: string): Promise<string> {
+  if (!JWK_THUMBPRINT_PATTERN.test(jkt)) throw new Error("DPoP thumbprint is invalid");
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(jkt)));
+  const hex = Array.from(digest.slice(0, 16), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `dpop-jtis-${hex}`;
+}
+
 export async function consumeDpopProof(
   storage: DurableObjectStorage | DpopNonceStorage,
   proof: VerifiedDpopProof,
   now = Math.floor(Date.now() / 1000),
 ): Promise<boolean> {
-  if (!proof || !JWK_THUMBPRINT_PATTERN.test(proof.replayKey) || !Number.isSafeInteger(proof.expiresAt) || proof.expiresAt <= now) return false;
+  if (!proof || !JWK_THUMBPRINT_PATTERN.test(proof.jkt) || !JWK_THUMBPRINT_PATTERN.test(proof.replayKey)
+      || !Number.isSafeInteger(proof.expiresAt) || proof.expiresAt <= now) return false;
   return consumeBoundedNonce(storage, {
-    key: "dpop-proof-jtis",
+    key: await dpopJtiStorageKey(proof.jkt),
     nonce: proof.replayKey,
     expiresAt: proof.expiresAt,
     now,
     noncePattern: JWK_THUMBPRINT_PATTERN,
     maximum: MAX_DPOP_JTIS,
     maxFutureSeconds: DPOP_WINDOW_SECONDS * 2,
+    readClockSkewSlackSeconds: NONCE_CLOCK_SKEW_SLACK_SECONDS,
   });
 }
 
@@ -105,12 +116,12 @@ export async function jwkThumbprint(jwk: JsonWebKey): Promise<string> {
   return sha256Base64Url(canonical);
 }
 
-export function normalizedHtu(value: string): string {
+export function normalizedHtu(value: string, allowQuery = true): string {
   const url = new URL(value);
-  if (url.protocol !== "https:" && !(url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname))) {
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]", "::1"].includes(url.hostname))) {
     throw new Error("DPoP target URI is invalid");
   }
-  if (url.username || url.password || url.hash) throw new Error("DPoP target URI is invalid");
+  if (url.username || url.password || url.hash || (!allowQuery && url.search)) throw new Error("DPoP target URI is invalid");
   return `${url.origin}${url.pathname}`;
 }
 
@@ -178,6 +189,7 @@ interface NonceOptions {
   noncePattern: RegExp;
   maximum: number;
   maxFutureSeconds: number;
+  readClockSkewSlackSeconds?: number;
 }
 
 export async function consumeBoundedNonce(
@@ -196,7 +208,12 @@ async function consumeInStorage(
 ): Promise<boolean> {
   const raw = await storage.get<unknown>(options.key);
   if (raw !== undefined
-      && !validNonceRecord(raw, options.noncePattern, options.maximum, options.now + options.maxFutureSeconds)) return false;
+      && !validNonceRecord(
+        raw,
+        options.noncePattern,
+        options.maximum,
+        options.now + options.maxFutureSeconds + (options.readClockSkewSlackSeconds ?? 0),
+      )) return false;
   const nonces: Record<string, number> = raw ? { ...raw as Record<string, number> } : {};
   for (const [nonce, expiresAt] of Object.entries(nonces)) {
     if (expiresAt <= options.now) delete nonces[nonce];
@@ -219,6 +236,13 @@ function validateOptions(options: NonceOptions): void {
   }
   if (!Number.isSafeInteger(options.expiresAt) || options.expiresAt <= options.now || options.expiresAt > latestExpiry) {
     throw new Error("nonce-store expiration is invalid");
+  }
+  if (options.readClockSkewSlackSeconds !== undefined && (
+    !Number.isSafeInteger(options.readClockSkewSlackSeconds)
+    || options.readClockSkewSlackSeconds < 0
+    || options.readClockSkewSlackSeconds > options.maxFutureSeconds
+  )) {
+    throw new Error("nonce-store clock skew slack is invalid");
   }
 }
 

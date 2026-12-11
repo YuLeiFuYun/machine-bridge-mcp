@@ -7,7 +7,7 @@ import { LocalRuntime } from "./runtime.mjs";
 import { isTerminalManagedJobStatus } from "../jobs/terminal-base.mjs";
 import { activeManagedJobs } from "../jobs/manager.mjs";
 import { generateSshKeyPair } from "../state/ssh-key.mjs";
-import { runExecutable } from "../deploy/shell.mjs";
+import { runExecutable } from "../process/shell-exec.mjs";
 import { allToolNames, assertCanonicalFullPolicy, policyProfile } from "./observability.mjs";
 
 const FULL_ACCESS_RESOURCE_WAIT_MS = 10_000;

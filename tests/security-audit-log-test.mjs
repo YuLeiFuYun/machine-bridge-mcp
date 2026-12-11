@@ -440,6 +440,37 @@ try {
     rmSync(overflowRoot, { recursive: true, force: true });
   }
 
+  // Transient audit queue overflow must recover once queued batches drain cleanly.
+  const overflowRecoverRoot = mkdtempSync(path.join(tmpdir(), "mbm-security-audit-recover-"));
+  try {
+    class RecoverableWorker extends EventEmitter {
+      constructor() { super(); this.recordedIds = []; }
+      postMessage(message) {
+        if (message.type === "record") this.recordedIds.push(message.id);
+        else if (message.type === "flush") {
+          const ids = this.recordedIds.splice(0, this.recordedIds.length);
+          const healthySnap = { ...initializingAuditSnapshot(), healthy: true, last_error_class: null, chain_verified: true };
+          queueMicrotask(() => {
+            if (ids.length) this.emit("message", { type: "record_batch_result", ids, recorded: true, snapshot: healthySnap });
+            this.emit("message", { type: "flushed", id: message.id });
+          });
+        } else if (message.type === "close") {
+          queueMicrotask(() => this.emit("message", { type: "closed", id: message.id }));
+        }
+      }
+      terminate() { return Promise.resolve(0); }
+    }
+    const recovered = new SecurityAuditLog({ root: overflowRecoverRoot, WorkerClass: RecoverableWorker });
+    const queued = Array.from({ length: 1024 }, (_, index) => recovered.record({ tool: `queued_${index}` }));
+    assert(await recovered.record({ tool: "overflow" }) === false);
+    assert(await recovered.flush() === true, "transient audit queue overflow permanently blocked flush after draining");
+    assert((await Promise.all(queued)).every(Boolean));
+    assert(recovered.snapshot().healthy === true && recovered.snapshot().last_error_class === null);
+    assert(await recovered.close({ timeoutMs: 500 }) === true);
+  } finally {
+    rmSync(overflowRecoverRoot, { recursive: true, force: true });
+  }
+
   for (const [label, timeoutMs] of [["non-finite", Number.POSITIVE_INFINITY], ["oversized", Number.MAX_SAFE_INTEGER]]) {
     const closeTimeoutRoot = mkdtempSync(path.join(tmpdir(), "mbm-security-audit-close-timeout-"));
     try {

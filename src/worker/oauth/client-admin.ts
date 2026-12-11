@@ -1,4 +1,4 @@
-import { json, parseRequestBody } from "../room/http.ts";
+import { json, parseRequestBody } from "../core/http.ts";
 import type { OAuthRefreshStore, OAuthStore } from "./state.ts";
 import { CLIENT_ID_PATTERN, MAX_OAUTH_CLIENTS } from "./contracts.ts";
 import type { AuthorityRevocation } from "../../shared/authority-revocation.mjs";

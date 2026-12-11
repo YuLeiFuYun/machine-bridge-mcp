@@ -47,14 +47,14 @@ export function runtimeToolHandlerNames() {
 }
 
 export class LocalRuntime {
-  constructor({ workerUrl = "", deviceIdentity = null, renewDeviceSession = null, expectedRelayVersion = "", workspace, policy, logger = console, onSuperseded = null, onFatal = null, jobRoot = "", securityStateRoot = "", serviceControlRoot = "", resources = {}, resourceStatePath = "", browserStateRoot = "", agentHome = process.env.HOME || process.env.USERPROFILE || "", codexHome = process.env.CODEX_HOME || "", recoverJobs = true, applicationAutomation = {}, deviceRootStatus = null, resolveGitExecutable = null, processResourceWaitMs = undefined, resourceCoordinatorRoot = "", resourceCoordinatorOptions = null, idleSleepMode = "activity" }) {
+  constructor({ workerUrl = "", deviceIdentity = null, renewDeviceSession = null, expectedRelayVersion = "", workspace, policy, logger = console, onSuperseded = null, onFatal = null, jobRoot = "", securityStateRoot = "", serviceControlRoot = "", resources = {}, resourceStatePath = "", browserStateRoot = "", agentHome = process.env.HOME || process.env.USERPROFILE || "", codexHome = process.env.CODEX_HOME || "", recoverJobs = true, applicationAutomation = {}, deviceRootStatus = null, resolveGitExecutable = null, processResourceWaitMs = undefined, resourceCoordinatorRoot = "", resourceCoordinatorOptions = null, idleSleepMode = "activity", enforceTaintGate = false, extraMiddleware = [], toolGroups = null }) {
     if (typeof workerUrl !== "string") throw new TypeError("runtime Worker URL must be a string");
     const remoteWorkerUrl = workerUrl;
     this.workspaceInput = resolve(workspace || process.cwd());
     this.workspace = realpathSync.native ? realpathSync.native(this.workspaceInput) : realpathSync(this.workspaceInput);
     this.workspaceCanonicalPromise = null;
     this.policy = normalizePolicy(policy);
-    this.policyGate = new PolicyGate(this.policy);
+    this.policyGate = new PolicyGate(this.policy, toolGroups ? { toolGroups } : undefined);
     this.accountAccessGate = new AccountAccessGate();
     this.logger = logger;
     this.onSuperseded = typeof onSuperseded === "function" ? onSuperseded : null;
@@ -102,6 +102,31 @@ export class LocalRuntime {
       withMutationPaths: (paths, operation) => this.fileMutationCoordinator.withPaths(paths, operation),
       isProtectedPath: (target) => this.operationAuthorizer?.isProtectedPath(target) === true,
     });
+    this.initializeExecutionServices({
+      jobRoot, resources, resourceStatePath, browserStateRoot, recoverJobs,
+      resourceCoordinatorRoot, resourceWaitMs, agentHome, codexHome,
+    });
+    this.initializeAutomationAndExecutor({
+      applicationAutomation, securityStateRoot, browserStateRoot, serviceControlRoot, enforceTaintGate, extraMiddleware,
+    });
+    this.deviceSession = createRuntimeDeviceSession(this, deviceIdentity, renewDeviceSession);
+    this.relay = createRuntimeRelayConnection(this, { workerUrl: remoteWorkerUrl,
+      deviceIdentity: this.deviceSession ? () => this.deviceSession.current() : deviceIdentity, expectedVersion: expectedRelayVersion, onFatal });
+    this.relayCallRecovery = new RelayCallRecovery({
+      logger: this.logger,
+      send: (value) => this.send(value),
+      isRecoverable: () => Boolean(this.relay && !this.relay.status?.().closed),
+      activeCallIds: () => this.activeRelayCalls.keys(),
+      suppressCall: (callId, reason) => this.suppressedRelayResults.set(callId, reason),
+      cancelOrigin: (reason) => this.callRegistry.cancelOrigin("relay", reason),
+      terminate: () => this.terminateActiveProcesses("SIGTERM", true),
+    });
+  }
+
+  initializeExecutionServices({
+    jobRoot, resources, resourceStatePath, browserStateRoot, recoverJobs,
+    resourceCoordinatorRoot, resourceWaitMs, agentHome, codexHome,
+  }) {
     if (typeof jobRoot !== "string" || !jobRoot.trim()) throw new Error("persistent managed-job root is required");
     this.managedJobManager = new ManagedJobManager({
       jobRoot,
@@ -174,6 +199,9 @@ export class LocalRuntime {
       currentResources: () => this.managedJobManager.currentResources(),
       authorizeTool: (tool) => this.policyGate.assert(tool),
     });
+  }
+
+  initializeAutomationAndExecutor({ applicationAutomation, securityStateRoot, browserStateRoot, serviceControlRoot, enforceTaintGate, extraMiddleware }) {
     const runProcess = (cmd, argv, timeoutMs, allowFailure, maxOutputBytes, context, cwd, stdin, options) => this.runProcess(cmd, argv, timeoutMs, allowFailure, maxOutputBytes, context, cwd, stdin, options);
     const readResourceText = (name) => this.runtimeResourceService.readText(name), readResourceBinary = (name) => this.runtimeResourceService.readBinary(name);
     this.appAutomationManager = createRuntimeAppAutomationManager(this, applicationAutomation, runProcess, readResourceText);
@@ -213,18 +241,8 @@ export class LocalRuntime {
       onAuthorizedRelayActivityEnd: () => this.remoteActivityIdleSleepGuard.endActivity(),
       safeMessage: (error, args, context) => this.safeErrorMessage(error, args, context),
       slowMs: SLOW_TOOL_CALL_MS,
-    });
-    this.deviceSession = createRuntimeDeviceSession(this, deviceIdentity, renewDeviceSession);
-    this.relay = createRuntimeRelayConnection(this, { workerUrl: remoteWorkerUrl,
-      deviceIdentity: this.deviceSession ? () => this.deviceSession.current() : deviceIdentity, expectedVersion: expectedRelayVersion, onFatal });
-    this.relayCallRecovery = new RelayCallRecovery({
-      logger: this.logger,
-      send: (value) => this.send(value),
-      isRecoverable: () => Boolean(this.relay && !this.relay.status?.().closed),
-      activeCallIds: () => this.activeRelayCalls.keys(),
-      suppressCall: (callId, reason) => this.suppressedRelayResults.set(callId, reason),
-      cancelOrigin: (reason) => this.callRegistry.cancelOrigin("relay", reason),
-      terminate: () => this.terminateActiveProcesses("SIGTERM", true),
+      enforceTaintGate,
+      extraMiddleware,
     });
   }
   tools() { return this.policyGate.names().filter((name) => name !== "server_info"); }

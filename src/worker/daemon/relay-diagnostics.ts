@@ -1,4 +1,4 @@
-import { sanitizeMetadataText } from "../room/http.ts";
+import { sanitizeMetadataText } from "../core/http.ts";
 
 const NETWORK_ROUTES = new Set([
   "unresolved",

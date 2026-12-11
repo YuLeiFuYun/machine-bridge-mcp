@@ -10,7 +10,7 @@ const STORE_KEY = "managed-job-monitor-claims-v1";
 
 const STORE_SCHEMA = 1;
 
-const JOB_ID = /^job_[A-Za-z0-9_-]{24,}$/;
+const JOB_ID = /^job_[A-Za-z0-9_-]{24,128}$/;
 
 const MONITOR_ID = /^mcp_jm_[a-f0-9]{32}$/;
 

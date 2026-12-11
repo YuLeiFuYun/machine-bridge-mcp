@@ -6,7 +6,7 @@ import { validRelayToolSchemaExtension } from "../transport/relay-recovery.mjs";
 import { BridgeError, errorCode, normalizeBridgeError } from "../core/errors.mjs";
 import { classifyReversibility, operationMayHaveSideEffects } from "../core/operation-risk.mjs";
 import { resourceAdmissionLogFields } from "../process/resource-admission-policy.mjs";
-import { normalizeToolResult } from "./call-registry.mjs";
+import { normalizeToolResult } from "../core/errors.mjs";
 import { createSecurityAuditFailureReporter } from "./runtime-projections.mjs";
 import { enqueueSecurityAudit, securityAuditPreDispatchMiddleware } from "./security-audit-log.mjs";
 import { shortCallId } from "../../shared/records.mjs";
@@ -39,15 +39,50 @@ const LOOP_TRACKED_ERROR_CODES = new Set([
 
 const UNTRUSTED_CONTENT_TOOLS = new Set([
   "browser_get_source", "browser_inspect_page", "browser_network_log", "browser_screenshot",
+  "browser_action", "browser_list_tabs", "browser_wait",
+]);
+
+const TAINT_SENSITIVE_SINK_TOOLS = new Set([
+  "write_file", "edit_file", "apply_patch", "git_commit",
+  "browser_manage_tabs", "browser_fill_form", "browser_upload_files",
+  "stage_job", "open_local_application", "pair_browser_extension", "generate_ssh_key_resource",
 ]);
 
 const MAX_TRACKED_PRINCIPALS = 64;
 
 const TAINT_TTL_MS = 30 * 60 * 1000;
 
+const RESOURCE_TOKEN_PATTERN = /\{\{resource:[a-z][a-z0-9._-]{0,63}\}\}/;
+
 function isUntrustedContentRead(tool, args) {
   if (UNTRUSTED_CONTENT_TOOLS.has(tool)) return true;
-  return tool === "computer_observe" && args?.surface === "browser";
+  return (tool === "computer_observe" || tool === "computer_act") && args?.surface === "browser";
+}
+
+const SENSITIVE_CONFIDENTIALITY_TOOLS = new Set([
+  "list_local_resources", "generate_ssh_key_resource", "browser_fill_form", "browser_upload_files",
+]);
+
+function argsUseProtectedResource(args) {
+  if (!args || typeof args !== "object") return false;
+  if (Object.hasOwn(args, "value_resource") && args.value_resource !== undefined) return true;
+  if (Object.hasOwn(args, "resources") && args.resources !== undefined) return true;
+  const steps = [...(Array.isArray(args.steps) ? args.steps : []), ...(Array.isArray(args.finally_steps) ? args.finally_steps : [])];
+  return steps.some((step) => Boolean(step?.stdin_resource)
+    || Boolean(step?.env_resources && typeof step.env_resources === "object" && Object.keys(step.env_resources).length > 0)
+    || (Array.isArray(step?.argv) && step.argv.some((value) => RESOURCE_TOKEN_PATTERN.test(String(value))))
+    || (step?.env && typeof step.env === "object" && Object.values(step.env).some((value) => RESOURCE_TOKEN_PATTERN.test(String(value)))));
+}
+
+export function classifyToolInformationFlow(tool, args = {}) {
+  const name = String(tool || "");
+  const untrusted = isUntrustedContentRead(name, args);
+  const confidentiality = SENSITIVE_CONFIDENTIALITY_TOOLS.has(name) || argsUseProtectedResource(args)
+    ? "sensitive"
+    : untrusted || name.startsWith("browser_") || name.startsWith("computer_")
+      ? "public"
+      : "workspace";
+  return { confidentiality, integrity: untrusted ? "untrusted" : "trusted" };
 }
 
 function stableJsonForDigest(value, seen = new WeakSet(), depth = 0) {
@@ -91,13 +126,7 @@ function computeResultDigest(tool, result) {
 function principalKey(authority) {
   const principal = authority?.principal;
   if (!principal || principal.kind !== "account") return "local";
-  return [
-    "account",
-    String(principal.accountId || ""),
-    String(principal.accountVersion ?? ""),
-    String(principal.clientId || ""),
-    String(principal.familyId || ""),
-  ].join(":");
+  return `account:${String(principal.accountId || "")}:${String(principal.accountVersion ?? "")}`;
 }
 
 export class StuckLoopDetector {
@@ -194,6 +223,10 @@ export class ToolExecutor {
     this.onAuthorizedRelayActivityEnd = typeof options.onAuthorizedRelayActivityEnd === "function" ? options.onAuthorizedRelayActivityEnd : null;
     this.safeMessage = typeof options.safeMessage === "function" ? options.safeMessage : (error) => String(error?.message || error || "operation failed");
     this.slowMs = Number.isFinite(Number(options.slowMs)) ? Math.max(1, Number(options.slowMs)) : 30_000;
+    this.enforceTaintGate = options.enforceTaintGate === true;
+    this.extraMiddleware = Array.isArray(options.extraMiddleware)
+      ? options.extraMiddleware.filter((item) => typeof item === "function")
+      : [];
     this.taintStates = new Map();
     this.loopDetectors = new Map();
     this.pipeline = composeMiddleware([
@@ -208,7 +241,11 @@ export class ToolExecutor {
       authorityMiddleware(this.policyGate, this.accountAccessGate, this.callRegistry),
       validateArgumentsMiddleware(),
       operationAuthorizationMiddleware(this.operationAuthorizer),
-      executionGuardrailsMiddleware(this.taintStates, this.loopDetectors, this.observability, this.logger, this.safeMessage),
+      executionGuardrailsMiddleware(
+        this.taintStates, this.loopDetectors, this.observability, this.logger, this.safeMessage, this.enforceTaintGate,
+      ),
+      ...this.extraMiddleware,
+      toolInvariantMiddleware(),
       securityAuditPreDispatchMiddleware(this.securityAudit),
     ], invokeHandler(this.handlers, this.onAuthorizedRelayActivityStart, this.onAuthorizedRelayActivityEnd));
   }
@@ -271,6 +308,18 @@ function validateArgumentsMiddleware() {
         details: { tool: operation.tool, validation_issues: result.issues },
       });
     }
+    operation.context.validatedTool = operation.tool;
+    return next(operation);
+  };
+}
+
+function toolInvariantMiddleware() {
+  return async (operation, next) => {
+    if (operation.tool !== operation.context.validatedTool) {
+      throw new BridgeError("policy_denied", "middleware cannot switch a validated tool", {
+        details: { tool: operation.tool, validated_tool: operation.context.validatedTool },
+      });
+    }
     return next(operation);
   };
 }
@@ -306,9 +355,16 @@ function lifecycleMiddleware(callRegistry) {
   };
 }
 
-function boundedMapEntry(map, key, factory) {
+function boundedMapEntry(map, key, factory, now = performance.now()) {
   let entry = map.get(key);
-  if (entry) return entry;
+  if (entry) {
+    map.delete(key);
+    map.set(key, entry);
+    return entry;
+  }
+  for (const [entryKey, item] of map.entries()) {
+    if (item && typeof item.expiresAt === "number" && item.expiresAt <= now) map.delete(entryKey);
+  }
   if (map.size >= MAX_TRACKED_PRINCIPALS) {
     const oldestKey = map.keys().next().value;
     if (oldestKey !== undefined) map.delete(oldestKey);
@@ -324,30 +380,44 @@ function principalTaintState(taintStates, key) {
   if (existing && existing.expiresAt <= now) taintStates.delete(key);
   return boundedMapEntry(taintStates, key, () => ({
     untrusted_content_seen: false,
+    inFlightUntrusted: 0,
     sources: new Set(),
     advisory_count: 0,
     expiresAt: now + TAINT_TTL_MS,
-  }));
+  }), now);
 }
 
-function executionGuardrailsMiddleware(taintStates, loopDetectors, observability, logger, safeMessage) {
+function executionGuardrailsMiddleware(taintStates, loopDetectors, observability, logger, safeMessage, enforceTaintGate = false) {
   return async (operation, next) => {
     const key = principalKey(operation.context.authority);
     const taint = principalTaintState(taintStates, key);
     const detector = boundedMapEntry(loopDetectors, key, () => new StuckLoopDetector(3));
-    if (taint.untrusted_content_seen && classifyReversibility(operation.tool, operation.args) === "irreversible") {
+    const flow = classifyToolInformationFlow(operation.tool, operation.args);
+    operation.context.informationFlow = flow;
+    const isSink = classifyReversibility(operation.tool, operation.args) === "irreversible"
+      || TAINT_SENSITIVE_SINK_TOOLS.has(operation.tool);
+    if ((taint.untrusted_content_seen || taint.inFlightUntrusted > 0) && isSink) {
+      const sources = [...taint.sources];
       taint.advisory_count += 1;
       taint.expiresAt = performance.now() + TAINT_TTL_MS;
-      observability.recordTaintAdvisory?.({ tool: operation.tool, sources: [...taint.sources] });
+      observability.recordTaintAdvisory?.({ tool: operation.tool, sources, information_flow: flow });
       logger.event?.("debug", "tool.call.taint_advisory", {
         call_id: shortCallId(operation.context.callId),
         tool: operation.tool,
-        sources: [...taint.sources],
+        sources,
+        information_flow: flow,
       }, "Irreversible tool executed after untrusted content read");
+      if (enforceTaintGate) {
+        throw new BridgeError("policy_denied", `irreversible tool '${operation.tool}' blocked after untrusted content read`, {
+          details: { reason: "taint_gate_enforced", tool: operation.tool, sources, information_flow: flow },
+        });
+      }
     }
+    const untrustedRead = isUntrustedContentRead(operation.tool, operation.args);
+    if (untrustedRead) taint.inFlightUntrusted += 1;
     try {
       const result = await next(operation);
-      if (isUntrustedContentRead(operation.tool, operation.args)) {
+      if (untrustedRead) {
         taint.untrusted_content_seen = true;
         taint.sources.add(operation.tool);
         taint.expiresAt = performance.now() + TAINT_TTL_MS;
@@ -377,6 +447,8 @@ function executionGuardrailsMiddleware(taintStates, loopDetectors, observability
         throw normalized;
       }
       throw error;
+    } finally {
+      if (untrustedRead) taint.inFlightUntrusted = Math.max(0, taint.inFlightUntrusted - 1);
     }
   };
 }

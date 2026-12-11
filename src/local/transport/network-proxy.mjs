@@ -373,6 +373,7 @@ function requestJson(target, options) {
     const timer = setTimeout(() => {
       const error = new Error(`health request timed out after ${options.timeoutMs}ms`);
       error.code = "ETIMEDOUT";
+      rejectWithRoute(error);
       request.destroy(error);
     }, options.timeoutMs);
     timer.unref?.();

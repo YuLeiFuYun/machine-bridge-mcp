@@ -1,16 +1,15 @@
 import { diffPromptText, resolveSharedPromptOperation } from "../../shared/prompt-projection.mjs";
 import { randomBytes } from "node:crypto";
-import { MAX_TOOL_RESULT_BYTES } from "../runtime/call-registry.mjs";
 import { LocalRuntime } from "../runtime/runtime.mjs";
 import { packageVersion } from "../core/timing.mjs";
 import { validateToolArguments } from "../runtime/tool-executor.mjs";
 import { classifyOperationalError, createLogger } from "../core/log.mjs";
-import { publicError } from "../core/errors.mjs";
+import { MAX_TOOL_RESULT_BYTES, publicError } from "../core/errors.mjs";
 import { MCP_INSTRUCTIONS, SERVER_NAME, TOOL_SCHEMA_GENERATION, rpcError, rpcResult, toolResult, toolsForPolicy } from "../runtime/observability.mjs";
 import { MCP_PROTOCOL_VERSIONS, MCP_REMOVED_PROTOCOL_MESSAGE, McpProtocolError, cacheableResult, completeResult, discoverResult, emptySubscriptionAcknowledgement, progressNotification, serverImplementation, subscriptionCompleteResult, tagToolSchemaGeneration, toolArgumentValidationError, validateRequestMetadata, validateSubscriptionRequest } from "../../shared/mcp-protocol.mjs";
 import { createProgressReporter } from "../../shared/progress-reporter.mjs";
 import { MCP_TASK_EXTENSION_ID, supportsMcpTasks, taskClientCapabilities } from "../../shared/mcp-task-contract.mjs";
-import { taskToolResult, taskViewForJob } from "./stdio-task-projection.mjs";
+import { taskToolResult, taskViewForJob } from "../transport/stdio-task-projection.mjs";
 import { HELP_RESOURCES, helpResourceMimeType, readHelpResource } from "../../shared/help-resources.mjs";
 
 const MAX_LINE_BYTES = 8 * 1024 * 1024;
@@ -92,7 +91,7 @@ export async function runStdioServer({
   inputState.closed = true;
   for (const callId of [...pending.values(), ...auxiliaryPending.values()]) runtime.cancelCall(callId, "stdio input closed");
   while (requestHandlers.size) await Promise.allSettled([...requestHandlers]);
-  await outputWriter.waitForPendingWrites();
+  if (!outputWriter.overloaded) await outputWriter.waitForPendingWrites();
   await runtime.stop();
 
   async function handleLine(line) {
@@ -462,7 +461,7 @@ export function createBoundedStdioWriter({
     if (queuedBytes >= maxQueuedBytes * 0.75) inputStream.pause?.();
     let promise;
     promise = outputTail.then(async () => {
-      if (!outputFailed) await writeLineRespectingBackpressure(outputStream, line);
+      if (!outputFailed && !overloaded) await writeLineRespectingBackpressure(outputStream, line);
     }).catch((error) => {
       handleOutputError(error);
     }).finally(() => {
@@ -512,7 +511,7 @@ export function createBoundedStdioWriter({
   };
 
   const waitForPendingWrites = async () => {
-    while (writes.size) await Promise.allSettled([...writes]);
+    while (writes.size && !overloaded && !outputFailed) await Promise.allSettled([...writes]);
   };
   return {
     send,
@@ -549,7 +548,7 @@ function rejectionFor(message, details) {
 function writeLineRespectingBackpressure(stream, line) {
   return new Promise((resolvePromise, rejectPromise) => {
     let callbackDone = false;
-    let drainDone = true;
+    let drainDone = false;
     let drainSeen = false;
     let settled = false;
     const cleanup = () => {

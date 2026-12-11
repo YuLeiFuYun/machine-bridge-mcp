@@ -19,7 +19,7 @@ test("release impact check gates npm-relevant changes while allowing repo-only e
     for (const name of ["trusted-executable.mjs", "errors.mjs"]) {
       cpSync(join(root, "src", "local", "core", name), join(temp, "src", "local", "core", name));
     }
-    for (const name of ["log-redaction.mjs", "sensitive-value-patterns.mjs", "error-guidance.mjs"]) {
+    for (const name of ["log-redaction.mjs", "sensitive-value-patterns.mjs", "error-guidance.mjs", "numbers.mjs"]) {
       cpSync(join(root, "src", "shared", name), join(temp, "src", "shared", name));
     }
     writeJson(join(temp, "package.json"), { name: "release-impact-fixture", version: "1.0.0", files: ["README.md", "scripts"] });

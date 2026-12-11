@@ -11,7 +11,7 @@ import { ResourceCoordinator } from "../src/local/process/resource-admission.mjs
 import { resourceProjectHash } from "../src/local/process/resource-command-profile.mjs";
 import { captureProcessTreeOwnership } from "../src/local/process/tree-snapshot.mjs";
 import { readBoundedRegularFileWithInfoSync } from "../src/local/core/secure-file.mjs";
-import { createBoundedStdioWriter } from "../src/local/transport/stdio.mjs";
+import { createBoundedStdioWriter } from "../src/local/cli/stdio.mjs";
 import serverMetadata from "../src/shared/server-metadata.json" with { type: "json" };
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
@@ -173,6 +173,42 @@ void failedWriter.send({ jsonrpc: "2.0", id: 8, result: { ok: true } });
 await failedWriter.waitForPendingWrites();
 assert(failedWriter.outputFailed && failedInput.destroyed && writerFailureCount === 1,
   "stdio output failure did not latch failure state and stop further input");
+
+// Unread stdout overload must not deadlock waitForPendingWrites().
+const unreadInput = new PassThrough();
+const unreadOutput = new Writable({ highWaterMark: 1, write() {} });
+const unreadWriter = createBoundedStdioWriter({
+  inputStream: unreadInput,
+  outputStream: unreadOutput,
+  maxQueuedBytes: 512,
+  reserveBytes: 0,
+});
+void unreadWriter.send({ jsonrpc: "2.0", id: 9, result: { padding: "x".repeat(400) } });
+void unreadWriter.send({ jsonrpc: "2.0", id: 10, result: { padding: "x".repeat(4000) } });
+assert(unreadWriter.overloaded && unreadInput.destroyed);
+const waitResult = await Promise.race([
+  unreadWriter.waitForPendingWrites().then(() => "drained"),
+  new Promise((resolvePromise) => { setTimeout(() => resolvePromise("timed_out"), 500); }),
+]);
+assert(waitResult === "drained", "overloaded unread stdout writer deadlocked waitForPendingWrites");
+
+// Synchronous stream.write callback returning false must still wait for drain.
+const backpressureInput = new PassThrough();
+const backpressureOutput = new Writable({ highWaterMark: 1, write() {} });
+backpressureOutput.write = (_chunk, callback) => { callback(null); return false; };
+const backpressureWriter = createBoundedStdioWriter({
+  inputStream: backpressureInput,
+  outputStream: backpressureOutput,
+  maxQueuedBytes: 1024,
+});
+let backpressureSettled = false;
+const backpressureWrite = backpressureWriter.send({ jsonrpc: "2.0", id: 11, result: { ok: true } })
+  .then(() => { backpressureSettled = true; });
+await new Promise((resolvePromise) => { setImmediate(resolvePromise); });
+assert(backpressureSettled === false, "synchronous write callback bypassed backpressure drain wait");
+backpressureOutput.emit("drain");
+await backpressureWrite;
+assert(backpressureSettled === true, "drain event did not settle backpressured stdio write");
 
 const currentMeta = Object.freeze({
   "io.modelcontextprotocol/protocolVersion": "2026-07-28",

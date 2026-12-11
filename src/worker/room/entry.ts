@@ -1,6 +1,6 @@
 import { proxyMcpResponseStream, sanitizeBridgeRequest } from "../mcp/response-proxy.ts";
-import { createThrottledEdgeLogger } from "./observability.ts";
-import { applyCors, baseUrl, json, corsPreflight, mcpOriginRejection, methodNotAllowed, GEMINI_MCP_PATH, isMcpResourcePath, NATIVE_MCP_PATH, PROTECTED_RESOURCE_METADATA_PREFIX, type McpResourcePath } from "./http.ts";
+import { createThrottledEdgeLogger } from "../core/observability.ts";
+import { applyCors, baseUrl, json, corsPreflight, mcpOriginRejection, methodNotAllowed, GEMINI_MCP_PATH, isMcpResourcePath, NATIVE_MCP_PATH, PROTECTED_RESOURCE_METADATA_PREFIX, type McpResourcePath } from "../core/http.ts";
 import { workerToolParameterHeaders } from "../mcp/tool-catalog.ts";
 import serverMetadata from "../../shared/server-metadata.json" with { type: "json" };
 import type { OAuthControllerEnv } from "../oauth/controller.ts";
@@ -35,10 +35,12 @@ export async function handleOuterWorkerFetch(
   if (staticResponse) return staticResponse;
 
   try {
-    const globallyLimited = await admitGlobalStatefulRequest(request, env.STATEFUL_GLOBAL_RATE_LIMITER, extraOrigins);
-    if (globallyLimited) return globallyLimited;
+    const networkLimited = await admitNetworkStatefulRequest(request, env.STATEFUL_RATE_LIMITER, extraOrigins);
+    if (networkLimited) return networkLimited;
     const limited = await admitStatefulRequest(request, env.STATEFUL_RATE_LIMITER, extraOrigins);
     if (limited) return limited;
+    const globallyLimited = await admitGlobalStatefulRequest(request, env.STATEFUL_GLOBAL_RATE_LIMITER, extraOrigins);
+    if (globallyLimited) return globallyLimited;
     const stub = env.BRIDGE.getByName(BRIDGE_OBJECT_NAME);
     const streamed = await proxyMcpResponseStream({ request, bridge: stub, ctx });
     return streamed ?? await stub.fetch(sanitizeBridgeRequest(request));
@@ -57,6 +59,14 @@ const logLimiterFailure = createThrottledEdgeLogger();
 
 export async function admitGlobalStatefulRequest(request: Request, limiter: RateLimiter, extraOrigins = ""): Promise<Response | null> {
   return admitRateLimit(request, limiter, globalStatefulRateLimitKey(request), extraOrigins);
+}
+
+export async function admitNetworkStatefulRequest(request: Request, limiter: RateLimiter, extraOrigins = ""): Promise<Response | null> {
+  const url = new URL(request.url);
+  if (statefulRouteClass(url.pathname) !== "mcp" || !authCredential(request)) return null;
+  const clientAddress = request.headers.get("cf-connecting-ip")?.trim() ?? "";
+  if (!clientAddress) return null;
+  return admitRateLimit(request, limiter, `stateful:mcp:network:${await opaqueDigest(clientAddress)}`, extraOrigins);
 }
 
 export async function admitStatefulRequest(request: Request, limiter: RateLimiter, extraOrigins = ""): Promise<Response | null> {
@@ -237,11 +247,15 @@ export function protectedResourceMetadata(base: string, serverName: string, path
     resource_name: serverName,
   };
 }
+function authCredential(request: Request): string {
+  const authorization = request.headers.get("authorization")?.trim() ?? "";
+  return authorization.match(/^[A-Za-z][A-Za-z0-9_-]*\s+(.+)$/)?.[1]?.trim() ?? "";
+}
+
 export async function statefulRateLimitKey(request: Request): Promise<string> {
   const url = new URL(request.url);
   const route = statefulRouteClass(url.pathname);
-  const authorization = request.headers.get("authorization")?.trim() ?? "";
-  const credential = authorization.match(/^[A-Za-z][A-Za-z0-9_-]*\s+(.+)$/)?.[1]?.trim() ?? "";
+  const credential = authCredential(request);
   if (route === "mcp" && credential) return `stateful:${route}:auth:${await opaqueDigest(credential)}`;
 
   const clientAddress = request.headers.get("cf-connecting-ip")?.trim() ?? "";

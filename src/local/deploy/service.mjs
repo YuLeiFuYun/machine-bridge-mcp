@@ -1,7 +1,7 @@
 import { closeSync, constants as fsConstants, existsSync, ftruncateSync, lstatSync, mkdirSync, readSync, realpathSync, statSync, writeSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { runExecutable } from "./shell.mjs";
+import { runExecutable } from "../process/shell-exec.mjs";
 import { expandHome } from "../state/state.mjs";
 import { ensureOwnerOnlyDir, openRegularFileSync, readBoundedRegularFileSync } from "../core/secure-file.mjs";
 import { replaceFileAtomicallySync } from "../core/exclusive-file.mjs";
@@ -722,12 +722,20 @@ ExecStart=${execArgs}
 Environment=${systemdQuote(`PATH=${spec.pathEnv}`)}
 Restart=on-failure
 RestartSec=5
-StandardOutput=append:${systemdQuote(spec.stdout)}
-StandardError=append:${systemdQuote(spec.stderr)}
+StandardOutput=append:${systemdAppendPath(spec.stdout)}
+StandardError=append:${systemdAppendPath(spec.stderr)}
 
 [Install]
 WantedBy=default.target
 `;
+}
+
+export function systemdAppendPath(value) {
+  const text = String(value);
+  if (!text.startsWith("/") || /[\0\r\n]/.test(text)) {
+    throw new Error("systemd append log path must be an absolute POSIX path without control characters");
+  }
+  return text.replaceAll("%", "%%");
 }
 
 export function systemdQuote(value) {

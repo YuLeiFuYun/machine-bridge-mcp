@@ -27,7 +27,7 @@ Host pressure commonly causes resource-admission waiting before a child starts. 
 
 ## Delegated access
 
-OAuth/DPoP and local policy intersect with the authenticated account's role. Owner-only executable and shell tools are not a general delegated escape hatch. Supported delegated execution requires positively established OS isolation. The macOS implementation uses its explicit sandbox boundary; unsupported platforms or missing isolation fail closed. Linux delegated container isolation is not an integrated product capability and must not be advertised as one.
+OAuth/DPoP and local policy intersect with the authenticated account's role, and non-owner relayed sessions are clamped to `execMode: "off"`. Runtime taint and loop tracking scope principals by account ID and version so OAuth client or refresh-family rotation cannot bypass session controls. Owner-only executable and shell tools are not a general delegated escape hatch. Supported delegated execution requires positively established OS isolation. The macOS implementation uses its explicit sandbox boundary; unsupported platforms or missing isolation fail closed. Linux delegated container isolation is not an integrated product capability and must not be advertised as one.
 
 Application names, instruction metadata and routing hints are planning context. Sensitive reads, browser/application actions, writes and process authority still require their own effective gates. Cross-account job IDs alone confer no remote read or cancellation authority.
 

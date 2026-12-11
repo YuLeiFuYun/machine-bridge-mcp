@@ -195,6 +195,10 @@ export class WorkspaceFileService {
       throwIfCancelled: this.throwIfCancelled, context,
     })) {
       if (!info) continue;
+      if (context?.origin === "relay" && await this.isProtectedPath(entryPath, context)) {
+        truncated = true;
+        continue;
+      }
       const item = {
         name: entry.name,
         path: this.displayPath(entryPath, context),
@@ -424,8 +428,9 @@ export class WorkspaceFileService {
 
       if (!args.replace_all && occurrences !== 1) throw new BridgeError("conflict", `old_text occurs ${occurrences} times; provide a unique fragment or set replace_all=true`, { details: { reason: "text_ambiguous", occurrences } });
       let replacement = newText;
-      if (matchMode === "normalized_newlines" && current.includes("\r\n") && !newText.includes("\r\n")) {
-        replacement = newText.replace(/\r?\n/g, "\r\n");
+      if (matchMode === "normalized_newlines") {
+        if (current.includes("\r\n") && !newText.includes("\r\n")) replacement = newText.replace(/\r?\n/g, "\r\n");
+        else if (!current.includes("\r\n") && newText.includes("\r\n")) replacement = newText.replace(/\r\n/g, "\n");
       }
       // Well-formed operands keep UTF-8 byte lengths additive across replacement
       // boundaries. For unpaired surrogates, add +3 bytes per replacement boundary as a

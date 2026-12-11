@@ -5,6 +5,7 @@ import { createLogger } from "../core/log.mjs";
 import { acquireMachineServiceLockWithWait } from "../state/state.mjs";
 import { spawn } from "node:child_process";
 import { BridgeError } from "../core/errors.mjs";
+import { positiveInteger } from "../../shared/numbers.mjs";
 
 const HANDOFF_DELAY_MS = 300;
 
@@ -75,7 +76,7 @@ export function scheduleServiceRestart(options = {}) {
   const spawnProcess = typeof options.spawnProcess === "function" ? options.spawnProcess : spawn;
   const node = String(options.node || process.execPath);
   const helper = String(options.helper || fileURLToPath(new URL("./service-handoff.mjs", import.meta.url)));
-  const delayMs = boundedPositiveInteger(options.delayMs, DEFAULT_HANDOFF_DELAY_MS);
+  const delayMs = positiveInteger(options.delayMs, DEFAULT_HANDOFF_DELAY_MS);
   const child = spawnProcess(node, [helper, String(delayMs)], {
     detached: true,
     stdio: "ignore",
@@ -104,9 +105,4 @@ export function serviceControlEnvironment(source = {}) {
     if (typeof source[key] === "string" && source[key]) env[key] = source[key];
   }
   return env;
-}
-
-function boundedPositiveInteger(value, fallback) {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : fallback;
 }

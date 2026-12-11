@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { dispatchWorkerTaskOperation, createWorkerTaskSeed } from "../src/worker/mcp/tasks.ts";
 import { McpTaskStore, MAX_MCP_TASK_RESULT_BYTES } from "../src/worker/mcp/task-store.ts";
 import { statusMessageFor, taskStatusForJob } from "../src/worker/mcp/tasks.ts";
-import { WorkerToolError } from "../src/worker/room/errors.ts";
+import { WorkerToolError } from "../src/worker/core/errors.ts";
 import { McpController } from "../src/worker/mcp/controller.ts";
 import { MCP_SERVER_CAPABILITIES } from "../src/worker/room/server-info.ts";
 import { isMcpTaskJobId, MCP_TASK_EXTENSION_ID, MCP_TASK_JOB_ID_PATTERN, MCP_TASK_TTL_MS } from "../src/shared/mcp-task-contract.mjs";
@@ -16,8 +16,9 @@ const authorized = {
   role: "owner",
 };
 const capabilities = { extensions: { [MCP_TASK_EXTENSION_ID]: {} } };
-assert.equal(MCP_TASK_JOB_ID_PATTERN, "^job_[A-Za-z0-9_-]{24,}$");
+assert.equal(MCP_TASK_JOB_ID_PATTERN, "^job_[A-Za-z0-9_-]{24,128}$");
 assert.equal(isMcpTaskJobId("job_" + "a".repeat(24)), true);
+assert.equal(isMcpTaskJobId("job_" + "a".repeat(129)), false);
 assert.equal(isMcpTaskJobId("job_short"), false);
 assert.equal(isMcpTaskJobId({ job_id: "job_" + "a".repeat(32) }), false);
 assert.deepEqual(MCP_SERVER_CAPABILITIES.extensions[MCP_TASK_EXTENSION_ID], {}, "remote Worker must advertise the Tasks extension");

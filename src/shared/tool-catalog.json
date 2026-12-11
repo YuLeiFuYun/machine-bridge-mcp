@@ -311,6 +311,7 @@
         },
         "activate_tool_groups": {
           "type": "array",
+          "maxItems": 8,
           "items": {
             "type": "string",
             "enum": [
@@ -4410,7 +4411,8 @@
           "maxItems": 16,
           "items": {
             "type": "string",
-            "pattern": "^job_[A-Za-z0-9_-]{24,}$"
+            "pattern": "^job_[A-Za-z0-9_-]{24,128}$",
+            "maxLength": 132
           }
         },
         "steps": {
@@ -4674,7 +4676,8 @@
           "maxItems": 16,
           "items": {
             "type": "string",
-            "pattern": "^job_[A-Za-z0-9_-]{24,}$"
+            "pattern": "^job_[A-Za-z0-9_-]{24,128}$",
+            "maxLength": 132
           }
         },
         "steps": {
@@ -4986,7 +4989,8 @@
       "properties": {
         "job_id": {
           "type": "string",
-          "pattern": "^job_[A-Za-z0-9_-]{24,}$"
+          "pattern": "^job_[A-Za-z0-9_-]{24,128}$",
+          "maxLength": 132
         },
         "wait_ms": {
           "type": "integer",
@@ -5096,7 +5100,8 @@
       "properties": {
         "job_id": {
           "type": "string",
-          "pattern": "^job_[A-Za-z0-9_-]{24,}$"
+          "pattern": "^job_[A-Za-z0-9_-]{24,128}$",
+          "maxLength": 132
         }
       },
       "required": [

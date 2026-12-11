@@ -1,6 +1,7 @@
 // @ts-check
 import catalog from "../../shared/tool-catalog.json" with { type: "json" };
 import contract from "../../shared/policy-contract.json" with { type: "json" };
+import { expandToolGroupNames } from "../../shared/tool-groups.mjs";
 import { BridgeError } from "./errors.mjs";
 
 /** @typedef {"off" | "direct" | "shell"} ExecMode */
@@ -224,17 +225,28 @@ export function assertToolAllowed(policy, name) {
   return tool;
 }
 
-/** @param {PolicyInput} [policy] */
-export function toolsForPolicy(policy = {}) {
+/**
+ * @param {PolicyInput} [policy]
+ * @param {{ toolGroups?: Iterable<string> | null, includeCore?: boolean }} [options]
+ */
+export function toolsForPolicy(policy = {}, options = {}) {
   const normalized = normalizePolicy(policy);
-  return TOOLS.filter((tool) => policyAllowsAvailability(normalized, tool.availability))
+  const groupAllow = expandToolGroupNames(options.toolGroups, { includeCore: options.includeCore });
+  return TOOLS.filter((tool) => policyAllowsAvailability(normalized, tool.availability)
+      && (!groupAllow || groupAllow.has(tool.name)))
     .map(({ availability, ...tool }) => structuredClone(tool));
 }
 
-/** @param {PolicyInput} [policy] */
-export function toolNamesForPolicy(policy = {}) {
+/**
+ * @param {PolicyInput} [policy]
+ * @param {{ toolGroups?: Iterable<string> | null, includeCore?: boolean }} [options]
+ */
+export function toolNamesForPolicy(policy = {}, options = {}) {
   const normalized = normalizePolicy(policy);
-  return TOOLS.filter((tool) => policyAllowsAvailability(normalized, tool.availability)).map((tool) => tool.name);
+  const groupAllow = expandToolGroupNames(options.toolGroups, { includeCore: options.includeCore });
+  return TOOLS.filter((tool) => policyAllowsAvailability(normalized, tool.availability)
+      && (!groupAllow || groupAllow.has(tool.name)))
+    .map((tool) => tool.name);
 }
 
 export function allToolNames() {
@@ -251,13 +263,16 @@ export function createToolAuthorizer(policy, provided) {
   return (/** @type {string} */ tool) => gate.assert(tool);
 }
 
-export { CORE_CORNERSTONE_TOOL_NAMES, PROGRESSIVE_TOOL_GROUPS, findToolGroup } from "../../shared/tool-groups.mjs";
+export { CORE_CORNERSTONE_TOOL_NAMES, PROGRESSIVE_TOOL_GROUPS, expandToolGroupNames, findToolGroup } from "../../shared/tool-groups.mjs";
 
 export class PolicyGate {
-  /** @param {PolicyInput} policy */
-  constructor(policy) {
+  /**
+   * @param {PolicyInput} policy
+   * @param {{ toolGroups?: Iterable<string> | null, includeCore?: boolean }} [options]
+   */
+  constructor(policy, options = {}) {
     this.policy = normalizePolicy(policy);
-    this.allowedNames = new Set(toolNamesForPolicy(this.policy));
+    this.allowedNames = new Set(toolNamesForPolicy(this.policy, options));
   }
 
   /** @param {unknown} name */
@@ -267,14 +282,23 @@ export class PolicyGate {
 
   /** @param {unknown} name */
   assert(name) {
-    return assertToolAllowed(this.policy, name);
+    const tool = assertToolAllowed(this.policy, name);
+    if (!this.allowedNames.has(tool.name)) {
+      throw new BridgeError("policy_denied", `tool is disabled by active tool groups: ${tool.name}`, {
+        details: { tool: tool.name },
+      });
+    }
+    return tool;
   }
 
-  names() {
-    return [...this.allowedNames];
+  /** @param {{ toolGroups?: Iterable<string> | null, includeCore?: boolean }} [options] */
+  names(options = {}) {
+    if (!options.toolGroups) return [...this.allowedNames];
+    return toolNamesForPolicy(this.policy, options).filter((name) => this.allowedNames.has(name));
   }
 
-  definitions() {
-    return toolsForPolicy(this.policy);
+  /** @param {{ toolGroups?: Iterable<string> | null, includeCore?: boolean }} [options] */
+  definitions(options = {}) {
+    return toolsForPolicy(this.policy, options).filter((tool) => this.allowedNames.has(tool.name));
   }
 }

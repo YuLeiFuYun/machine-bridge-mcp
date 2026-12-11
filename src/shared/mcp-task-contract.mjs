@@ -3,7 +3,7 @@
 export const MCP_TASK_EXTENSION_ID = "io.modelcontextprotocol/tasks";
 export const MCP_TASK_TTL_MS = 24 * 60 * 60 * 1000;
 export const MCP_TASK_POLL_INTERVAL_MS = 2000;
-export const MCP_TASK_JOB_ID_PATTERN = "^job_[A-Za-z0-9_-]{24,}$";
+export const MCP_TASK_JOB_ID_PATTERN = "^job_[A-Za-z0-9_-]{24,128}$";
 const MCP_TASK_JOB_ID = new RegExp(MCP_TASK_JOB_ID_PATTERN);
 
 export const MCP_TASK_ACTIVE_JOB_STATUSES = new Set(["queued", "running", "cleaning", "interrupted"]);

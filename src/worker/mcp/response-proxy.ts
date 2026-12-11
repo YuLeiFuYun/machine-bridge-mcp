@@ -1,7 +1,7 @@
 import relayContract from "../../shared/relay-contract.json" with { type: "json" };
 import { MCP_PROTOCOL_VERSION } from "../../shared/mcp-protocol.mjs";
 import { randomToken } from "../oauth/state.ts";
-import { NATIVE_MCP_PATH } from "../room/http.ts";
+import { NATIVE_MCP_PATH } from "../core/http.ts";
 import { acceptsEventStream } from "./http-contract.ts";
 
 const HEARTBEAT_MS = Number(relayContract.streamHeartbeatMs);

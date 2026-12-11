@@ -8,7 +8,7 @@ import { loadOAuthRefreshStore, recordConsumedRefreshToken } from "../src/worker
 import { oauthRefreshPersistenceEntries } from "../src/worker/oauth/token-issuance.ts";
 import { isCurrentOAuthStore } from "../src/worker/oauth/store-validation.ts";
 import { saveOAuthStores } from "../src/worker/oauth/token-issuance.ts";
-import { isBrowserNavigationRequest, prefersHtmlDocument, workerErrorClass } from "../src/worker/room/http.ts";
+import { isBrowserNavigationRequest, prefersHtmlDocument, workerErrorClass } from "../src/worker/core/http.ts";
 import { authorityRevocations } from "../src/worker/oauth/authority-revocations.ts";
 import { MAX_OAUTH_CLIENTS, MAX_OAUTH_REDIRECT_URIS, OAUTH_CLIENT_REGISTRATION_REVISION } from "../src/worker/oauth/contracts.ts";
 

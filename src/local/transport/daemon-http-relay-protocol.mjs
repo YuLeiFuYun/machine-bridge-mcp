@@ -81,6 +81,9 @@ export function postDaemonHttpRelay({ url, headers, body, timeoutMs, maximumResp
         networkRoute: proxy.agent ? "application-http-proxy" : "system-network-stack",
       }));
       response.on("error", (error) => finish(error));
+      response.on("close", () => {
+        if (!response.complete) finish(relayRequestError("daemon_http_truncated", "daemon HTTP relay response closed before completion"));
+      });
     });
     request.on("error", (error) => finish(error));
     timer = setTimeout(() => {
