@@ -34,7 +34,9 @@ export const OAUTH_TOKEN_FIELDS: ReadonlySet<string> = new Set([
 
 export const OAUTH_FAILURE_FIELDS: ReadonlySet<string> = new Set(["count", "window_started", "blocked_until", "last_attempt"]);
 
-export const OAUTH_REFRESH_STORE_FIELDS: ReadonlySet<string> = new Set(["schema_version", "tokens", "consumed", "revoked_families"]);
+export const OAUTH_REFRESH_STORE_FIELDS: ReadonlySet<string> = new Set(["schema_version", "tokens", "consumed", "revoked_families", "family_authorities"]);
+
+export const OAUTH_REFRESH_FAMILY_AUTHORITY_FIELDS: ReadonlySet<string> = new Set(["account_id", "account_version", "client_id"]);
 
 export const OAUTH_REFRESH_TOKEN_FIELDS: ReadonlySet<string> = new Set([
   "client_id", "account_id", "account_version", "role", "scope", "resource", "version", "expires_at", "family_id", "dpop_jkt",

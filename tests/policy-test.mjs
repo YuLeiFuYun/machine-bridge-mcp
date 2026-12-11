@@ -6,6 +6,7 @@ import {
   DEFAULT_POLICY_REVISION,
   PolicyGate,
   assertToolAllowed,
+  expandToolGroupNames,
   intersectPolicies,
   matchingProfile,
   normalizePolicy,
@@ -75,4 +76,36 @@ test("policy contract, profile normalization, intersection, and PolicyGate enfor
   assert(gate.allows("read_file") && !gate.allows("write_file"), "PolicyGate inventory is inconsistent");
   assert.throws(() => gate.assert("write_file"), (error) => error instanceof BridgeError && error.code === "policy_denied");
   assert.throws(() => assertToolAllowed(review, "does_not_exist"), (error) => error instanceof BridgeError && error.code === "not_found");
+});
+
+test("progressive tool-group projection narrows policy inventory without exceeding policy ceiling", () => {
+  assert.equal(expandToolGroupNames(null), null);
+  assert.equal(expandToolGroupNames([]), null);
+
+  const browserWithCore = expandToolGroupNames(["browser"]);
+  assert(browserWithCore instanceof Set);
+  assert(browserWithCore.has("read_file"), "core cornerstone tool missing when includeCore defaults to true");
+  assert(browserWithCore.has("browser_inspect_page"), "requested browser group tool missing");
+  assert(!browserWithCore.has("git_commit"), "unrequested git group tool leaked into browser projection");
+
+  const gitOnly = expandToolGroupNames(["git"], { includeCore: false });
+  assert(gitOnly instanceof Set);
+  assert(gitOnly.has("git_diff") && !gitOnly.has("read_file"), "includeCore: false failed to exclude core tools");
+
+  const coreExplicit = expandToolGroupNames(["core"], { includeCore: false });
+  assert(coreExplicit instanceof Set && coreExplicit.has("server_info") && coreExplicit.has("read_file"));
+
+  const full = policyProfile("full");
+  const review = policyProfile("review");
+  const fullGitOnly = new Set(toolNamesForPolicy(full, { toolGroups: ["git"], includeCore: false }));
+  assert(fullGitOnly.has("git_diff") && fullGitOnly.has("git_commit") && !fullGitOnly.has("exec_command"));
+
+  const reviewGitOnly = new Set(toolNamesForPolicy(review, { toolGroups: ["git"], includeCore: false }));
+  assert(reviewGitOnly.has("git_diff") && !reviewGitOnly.has("git_commit"), "toolGroups exceeded active policy ceiling");
+
+  const fullGate = new PolicyGate(full);
+  const projectedDefs = fullGate.definitions({ toolGroups: ["git"], includeCore: false });
+  const projectedNames = fullGate.names({ toolGroups: ["git"], includeCore: false });
+  assert.deepEqual(projectedDefs.map((tool) => tool.name), projectedNames);
+  assert.equal(projectedDefs.every((tool) => !("availability" in tool)), true);
 });

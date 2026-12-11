@@ -114,6 +114,11 @@ export class AppAutomationManager {
   async openApplication(args = {}, context = {}) {
     this.authorizeTool("open_local_application");
     const application = requiredApplication(args.application);
+    if (application.startsWith("-")) {
+      throw new BridgeError("invalid_request", "application name must not begin with '-'", {
+        details: { reason: "invalid_application_name" },
+      });
+    }
     const target = optionalString(args.target, "target", 32768);
     if (target.startsWith("-")) {
       throw new BridgeError("invalid_request", "application target must not begin with '-'", {

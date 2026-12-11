@@ -1,7 +1,7 @@
 import relayContract from "../../shared/relay-contract.json" with { type: "json" };
-import { DAEMON_CHANNEL_OPEN, type DaemonChannel } from "./channel.ts";
-import type { DaemonAttachment } from "./channel.ts";
+import { DAEMON_CHANNEL_OPEN, trySendDaemonChannel, type DaemonAttachment, type DaemonChannel } from "./channel.ts";
 import { relayDiagnosticsAfterReady } from "./relay-diagnostics.ts";
+import { authorityRevocationWireMessage, type AuthorityRevocationRecord } from "../oauth/authority-revocations.ts";
 import { randomToken } from "../oauth/state.ts";
 
 type SequencedMessage = Readonly<{ seq: number; payload: unknown; bytes: number }>;
@@ -39,6 +39,7 @@ export class DaemonHttpChannel implements DaemonChannel {
   get isActivated(): boolean { return !this.closed && this.activatedAtMs > 0; }
   get daemonSequence(): number { return this.acknowledgedDaemonSeq; }
   get queuedMessageCount(): number { return this.outbound.length; }
+  get remainingQueuedBytes(): number { return Math.max(0, relayContract.httpFallbackMaximumQueuedBytes - this.queuedBytes); }
 
   activate(now = Date.now()): void {
     if (this.closed) throw new Error("HTTP daemon channel is closed");
@@ -202,6 +203,39 @@ export class DaemonHttpRegistry {
       if (channel.isActivated) continue;
       if (now - channel.lastSeenMs < relayContract.httpFallbackLivenessTimeoutMs) continue;
       this.close(channel);
+    }
+  }
+}
+
+export function queueDaemonHttpRevocations(
+  channel: DaemonHttpChannel,
+  records: readonly AuthorityRevocationRecord[],
+  reserveBytes = 0,
+): void {
+  const encoder = new TextEncoder();
+  for (const record of records) {
+    if (channel.hasQueuedRevocation(record.id)) continue;
+    const wire = JSON.stringify(authorityRevocationWireMessage(record));
+    if (encoder.encode(wire).byteLength > channel.remainingQueuedBytes - reserveBytes) break;
+    if (!channel.send(wire, true)) break;
+  }
+}
+
+export async function deliverAuthorityRevocations(
+  channels: readonly DaemonChannel[],
+  records: readonly AuthorityRevocationRecord[],
+  onUnavailable: (channel: DaemonChannel) => Promise<void>,
+): Promise<void> {
+  for (const channel of channels) {
+    if (channel.daemonTransport === "https") {
+      try { queueDaemonHttpRevocations(channel as DaemonHttpChannel, records); }
+      catch { await onUnavailable(channel); }
+      continue;
+    }
+    for (const record of records) {
+      if (trySendDaemonChannel(channel, authorityRevocationWireMessage(record))) continue;
+      await onUnavailable(channel);
+      break;
     }
   }
 }

@@ -420,6 +420,7 @@ Rescan authority-permitted task-relevant instructions, skills, registered comman
     },
     "activate_tool_groups": {
       "type": "array",
+      "maxItems": 8,
       "items": {
         "type": "string",
         "enum": [
@@ -5071,7 +5072,8 @@ Validate and persist a durable managed-job draft without starting any process. T
       "maxItems": 16,
       "items": {
         "type": "string",
-        "pattern": "^job_[A-Za-z0-9_-]{24,}$"
+        "pattern": "^job_[A-Za-z0-9_-]{24,128}$",
+        "maxLength": 132
       }
     },
     "steps": {
@@ -5347,7 +5349,8 @@ Durably accept a detached argv-based job with ordered steps, job-scoped temporar
       "maxItems": 16,
       "items": {
         "type": "string",
-        "pattern": "^job_[A-Za-z0-9_-]{24,}$"
+        "pattern": "^job_[A-Za-z0-9_-]{24,128}$",
+        "maxLength": 132
       }
     },
     "steps": {
@@ -5683,7 +5686,8 @@ Return one managed job status plus bounded, resource-redacted step results. curr
   "properties": {
     "job_id": {
       "type": "string",
-      "pattern": "^job_[A-Za-z0-9_-]{24,}$"
+      "pattern": "^job_[A-Za-z0-9_-]{24,128}$",
+      "maxLength": 132
     },
     "wait_ms": {
       "type": "integer",
@@ -5805,7 +5809,8 @@ Request cancellation of a detached managed job. The runner terminates the active
   "properties": {
     "job_id": {
       "type": "string",
-      "pattern": "^job_[A-Za-z0-9_-]{24,}$"
+      "pattern": "^job_[A-Za-z0-9_-]{24,128}$",
+      "maxLength": 132
     }
   },
   "required": [

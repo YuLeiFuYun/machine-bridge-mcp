@@ -1,12 +1,12 @@
 import type { DaemonRegistry } from "../daemon/registry.ts";
 import { readyDaemonChannels } from "../daemon/channel.ts";
-import type { WorkerObservability } from "./observability.ts";
+import type { WorkerObservability } from "../core/observability.ts";
 import type { WorkerContinuityEvidence } from "../daemon/continuity-evidence.ts";
-import { NATIVE_MCP_PATH, type McpResourcePath } from "./http.ts";
+import { NATIVE_MCP_PATH, type McpResourcePath } from "../core/http.ts";
 import relayContract from "../../shared/relay-contract.json" with { type: "json" };
 import serverMetadata from "../../shared/server-metadata.json" with { type: "json" };
 import { MCP_TOOL_LIST_SUBSCRIPTION_LEASE_MS } from "../mcp/subscriptions.ts";
-import { MAX_PENDING_READ_JOB_CALLS_PER_ACCOUNT } from "./pending-calls.ts";
+import { MAX_PENDING_READ_JOB_CALLS_PER_ACCOUNT } from "../daemon/pending-calls.ts";
 import { serverImplementation } from "../../shared/mcp-protocol.mjs";
 import { MCP_TASK_EXTENSION_ID } from "../../shared/mcp-task-contract.mjs";
 import { MCP_APP_MIME_TYPE, MCP_UI_EXTENSION_ID } from "../mcp/job-monitor.ts";

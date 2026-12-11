@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { basename } from "node:path";
 import { performance } from "node:perf_hooks";
-import { executionEnv } from "../deploy/shell.mjs";
+import { executionEnv } from "./shell-exec.mjs";
 import { attachChildProcessSettlement, ProcessOutputStream, beginRemoteProcessSessionActivity, endRemoteProcessSessionActivity } from "./settlement.mjs";
 import { assertOwnedByContext, principalBinding, visibleToContext, EXECUTION_SURFACE, withExecutionSurface } from "../core/authority.mjs";
 import { recordMatchesAuthorityRevocation } from "../../shared/authority-revocation.mjs";
@@ -146,7 +146,7 @@ export class ProcessSessionManager {
       ...principalBinding(context),
     };
     this.sessions.set(session.id, session);
-    this.trackChild(child, context.callId);
+    this.trackChild(child, session.id);
 
     child.stdout.on("data", (chunk) => {
       session.stdout.append(chunk);

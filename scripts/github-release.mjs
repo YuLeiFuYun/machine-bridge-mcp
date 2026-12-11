@@ -16,7 +16,7 @@ import { verifyCurrentReleaseAcceptance } from "./release-acceptance.mjs";
 import { stageAcceptedCandidateTarball } from "./accepted-candidate-tarball.mjs";
 import { createHardenedNpmSession } from "./lib/npm.mjs";
 import { nestedNpmEnvironment } from "../src/local/deploy/npm.mjs";
-import { runExecutable } from "../src/local/deploy/shell.mjs";
+import { runExecutable } from "../src/local/process/shell-exec.mjs";
 import { resolveTrustedGitExecutable } from "../src/local/core/trusted-executable.mjs";
 import { resolveTrustedGithubCli } from "./lib/trusted-github-cli.mjs";
 import { githubReleaseByTagEndpoint, waitForGithubReleaseAsset } from "./github-release-asset.mjs";

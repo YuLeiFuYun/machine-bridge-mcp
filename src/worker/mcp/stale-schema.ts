@@ -1,4 +1,4 @@
-import { isRemoteDurableProcessTool } from "../room/tool-timeout.ts";
+import { isRemoteDurableProcessTool } from "../core/tool-timeout.ts";
 import { rpcResult, textToolResult, type JsonRpcRequest } from "./jsonrpc.ts";
 import { EXPLICIT_TAB_TOOLS } from "./tool-catalog.ts";
 

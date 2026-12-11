@@ -1,7 +1,7 @@
 import { DAEMON_HELLO_TIMEOUT_MS, daemonLivenessDeadlineMs, daemonReadyDeadlineMs } from "../daemon/liveness.ts";
 import type { DaemonChannel } from "../daemon/channel.ts";
 import type { DaemonRegistry } from "../daemon/registry.ts";
-import type { PendingCallRegistry } from "./pending-calls.ts";
+import type { PendingCallRegistry } from "../daemon/pending-calls.ts";
 
 type InvalidateDaemonSocket = (
   socket: WebSocket,

@@ -2,13 +2,13 @@ import nodeAssert from "node:assert/strict";
 import { handleOuterWorkerFetch } from "../../../src/worker/room/entry.ts";
 import { DaemonHttpChannel } from "../../../src/worker/daemon/http-channel.ts";
 import { normalizeDaemonHttpExchange } from "../../../src/worker/daemon/http-controller.ts";
-import { queueDaemonHttpRevocations } from "../../../src/worker/oauth/authority-revocations.ts";
-import { PendingCallRegistry } from "../../../src/worker/room/pending-calls.ts";
-import { pendingCallReconnectSettlement } from "../../../src/worker/room/pending-calls.ts";
+import { queueDaemonHttpRevocations } from "../../../src/worker/daemon/http-channel.ts";
+import { PendingCallRegistry } from "../../../src/worker/daemon/pending-calls.ts";
+import { pendingCallReconnectSettlement } from "../../../src/worker/daemon/pending-calls.ts";
 import {
   MAX_PENDING_READ_JOB_CALLS_PER_ACCOUNT,
   pendingCapacityProjection,
-} from "../../../src/worker/room/pending-calls.ts";
+} from "../../../src/worker/daemon/pending-calls.ts";
 import { DaemonSocketRegistry } from "../../../src/worker/daemon/sockets.ts";
 import { DaemonRegistry } from "../../../src/worker/daemon/registry.ts";
 import { settleDaemonProvenMissingCalls } from "../../../src/worker/daemon/ready-messages.ts";
@@ -18,27 +18,27 @@ import { daemonReconnectExpiry, daemonToolTimeoutBudgetAfterDelay } from "../../
 import { relayDiagnosticsAfterReady, sanitizeDaemonRelayDiagnostics } from "../../../src/worker/daemon/relay-diagnostics.ts";
 import { processRuntimeAlarm, scheduleRuntimeAlarm } from "../../../src/worker/room/runtime-alarm.ts";
 import { respondWithoutDurableObject } from "../../../src/worker/room/entry.ts";
-import { createThrottledEdgeLogger } from "../../../src/worker/room/observability.ts";
+import { createThrottledEdgeLogger } from "../../../src/worker/core/observability.ts";
 import {
-  admitGlobalStatefulRequest, admitStatefulRequest, durableObjectQuotaResponse, isDurableObjectQuotaError,
+  admitGlobalStatefulRequest, admitNetworkStatefulRequest, admitStatefulRequest, durableObjectQuotaResponse, isDurableObjectQuotaError,
   outerWorkerErrorClass, statefulRateLimitKey, statefulRouteClass, workerGatewayErrorResponse,
 } from "../../../src/worker/room/entry.ts";
-import { daemonToolTimeoutBudget, isRemoteDurableProcessTool, remoteForegroundDefaultSeconds, remoteForegroundMaximumSeconds, REMOTE_DURABLE_PROCESS_DEFAULT_TIMEOUT_SECONDS, REMOTE_DURABLE_PROCESS_MAXIMUM_TIMEOUT_SECONDS, REMOTE_FOREGROUND_TIMEOUT_SECONDS } from "../../../src/worker/room/tool-timeout.ts";
-import { managedJobReadArgumentsWithinExecutionBudget, managedJobReadExecutionBudgetHasHeadroom } from "../../../src/worker/room/managed-job-contract.ts";
+import { daemonToolTimeoutBudget, isRemoteDurableProcessTool, remoteForegroundDefaultSeconds, remoteForegroundMaximumSeconds, REMOTE_DURABLE_PROCESS_DEFAULT_TIMEOUT_SECONDS, REMOTE_DURABLE_PROCESS_MAXIMUM_TIMEOUT_SECONDS, REMOTE_FOREGROUND_TIMEOUT_SECONDS } from "../../../src/worker/core/tool-timeout.ts";
+import { managedJobReadArgumentsWithinExecutionBudget, managedJobReadExecutionBudgetHasHeadroom } from "../../../src/worker/mcp/managed-job-contract.ts";
 import { daemonToolRedeliveryArguments } from "../../../src/worker/room/managed-job-hosted.ts";
-import { issueManagedJobCapability, verifyManagedJobCapability } from "../../../src/worker/room/managed-job-contract.ts";
+import { issueManagedJobCapability, verifyManagedJobCapability } from "../../../src/worker/mcp/managed-job-contract.ts";
 import { hostedManagedJobDaemonArguments, projectHostedManagedJobResult } from "../../../src/worker/room/managed-job-hosted.ts";
 import { jobMonitorClaimTool, jobMonitorReadTool, jobMonitorRenderTool, serverInfoTool, validateWorkerToolArguments, workerToolParameterHeaders, workerToolSchemaGeneration, workspaceTools } from "../../../src/worker/mcp/tool-catalog.ts";
 import { staleSchemaGuidanceResult } from "../../../src/worker/mcp/stale-schema.ts";
 import { workerAuthorityContext, workerToolsForRole } from "../../../src/worker/mcp/tool-authority.ts";
-import { daemonToolRecovery } from "../../../src/worker/room/tool-timeout.ts";
+import { daemonToolRecovery } from "../../../src/worker/core/tool-timeout.ts";
 import relayContract from "../../../src/shared/relay-contract.json" with { type: "json" };
 import {
   daemonCallNotReceivedAfterReconnectError, daemonToolError, dispatchedDaemonCancellationError, dispatchedDaemonDisconnectError,
   dispatchedDaemonPlannedDrainError, dispatchedDaemonTimeoutError, publicWorkerToolError, revokedDaemonAuthorityError, WorkerToolError,
-} from "../../../src/worker/room/errors.ts";
-import { policyAllowsAvailability, sanitizeDaemonPolicy, sanitizeDaemonTools } from "../../../src/worker/room/policy.ts";
-import { WorkerObservability } from "../../../src/worker/room/observability.ts";
+} from "../../../src/worker/core/errors.ts";
+import { policyAllowsAvailability, sanitizeDaemonPolicy, sanitizeDaemonTools } from "../../../src/worker/core/policy.ts";
+import { WorkerObservability } from "../../../src/worker/core/observability.ts";
 import {
   readWorkerContinuityEvidence, recordWorkerClientCancellation, recordWorkerPlannedDrain, recordWorkerSocketDisconnect,
 } from "../../../src/worker/daemon/continuity-evidence.ts";
@@ -62,7 +62,7 @@ import {
 import { projectManagedJobMonitorStatus } from "../../../src/worker/mcp/job-monitor.ts";
 import { workerBodyLimitBytes } from "../../../src/worker/room/entry.ts";
 import { retainWorkerTask } from "../../../src/worker/room/entry.ts";
-import { applyCors, corsPreflight, searchParamsObject, workerErrorClass } from "../../../src/worker/room/http.ts";
+import { applyCors, corsPreflight, searchParamsObject, workerErrorClass } from "../../../src/worker/core/http.ts";
 import {
   asObject, isJsonRpcRequest, isJsonRpcResponse, requiredString, rpcError, rpcResult,
   textToolResult,
@@ -70,7 +70,7 @@ import {
 import {
   closeWebSocketQuietly, daemonErrorCloseCode, daemonResumeMissingCallIds, isObjectRecord, rejectDaemonMessage,
   sendWebSocketQuietly, trySendWebSocket,
-} from "../../../src/worker/room/websocket-protocol.ts";
+} from "../../../src/worker/core/websocket-protocol.ts";
 import {
   DAEMON_LIVENESS_TIMEOUT_MS,
   daemonLivenessDeadlineMs,
@@ -123,7 +123,7 @@ export {
   readyDaemonForDispatch, daemonReconnectExpiry, daemonToolTimeoutBudgetAfterDelay,
   relayDiagnosticsAfterReady, sanitizeDaemonRelayDiagnostics, processRuntimeAlarm,
   scheduleRuntimeAlarm, respondWithoutDurableObject, createThrottledEdgeLogger,
-  admitGlobalStatefulRequest, admitStatefulRequest, durableObjectQuotaResponse,
+  admitGlobalStatefulRequest, admitNetworkStatefulRequest, admitStatefulRequest, durableObjectQuotaResponse,
   isDurableObjectQuotaError, outerWorkerErrorClass, statefulRateLimitKey, statefulRouteClass,
   workerGatewayErrorResponse, daemonToolTimeoutBudget, isRemoteDurableProcessTool,
   remoteForegroundDefaultSeconds, remoteForegroundMaximumSeconds,

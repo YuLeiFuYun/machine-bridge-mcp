@@ -3,6 +3,7 @@ import serverMetadata from "../../shared/server-metadata.json" with { type: "jso
 import { createMonotonicDeadline } from "../core/timing.mjs";
 import { clampInteger } from "../../shared/numbers.mjs";
 import { BridgeError } from "../core/errors.mjs";
+import { redactSensitiveProcessOutput } from "./settlement.mjs";
 
 export function waitForSpawn(child) {
   return new Promise((resolvePromise, rejectPromise) => {
@@ -132,11 +133,23 @@ export async function readProcessSession({ args, context, session, throwIfCancel
   };
 }
 
+function redactStreamRead(stream) {
+  if (!stream || typeof stream.data !== "string") return stream;
+  const data = redactSensitiveProcessOutput(stream.data);
+  if (data === stream.data) return stream;
+  return {
+    ...stream,
+    data,
+    ...(stream.encoding === "base64" ? { data_base64: Buffer.from(data, "utf8").toString("base64") } : {}),
+  };
+}
+
 export function completeProcessSessionRead(read, session, now) {
-  const { remoteRead, ...output } = read;
+  const { remoteRead, stdout, stderr } = read;
   return {
     ...finishRemoteProcessRead(remoteRead, session, now),
-    ...output,
+    stdout: redactStreamRead(stdout),
+    stderr: redactStreamRead(stderr),
   };
 }
 export async function terminateProcessSessions({

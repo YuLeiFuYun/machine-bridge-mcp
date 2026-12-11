@@ -15,6 +15,8 @@ test("full profile probe exercises unrestricted local capabilities without touch
   const terminalMarker = join(workspace, "terminal-delay.json");
   const savedNodeOptions = process.env.NODE_OPTIONS;
   const savedTerminalMarker = process.env.MBM_FULL_TEST_TERMINAL_MARKER;
+  const savedResourceCoordinatorRoot = process.env.AGENT_RESOURCE_COORDINATOR_ROOT;
+  const runnerResourceHook = new URL("./fixtures/managed-job-resource-hook.mjs", import.meta.url).href;
   try {
     await writeFile(delayedRunner, String.raw`import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
@@ -36,7 +38,12 @@ if (process.argv[1] === @RUNNER@) {
   syncBuiltinESMExports();
 }
 `.replace("@RUNNER@", JSON.stringify(fileURLToPath(new URL("../src/local/jobs/runner.mjs", import.meta.url)))), { mode: 0o600 });
-    process.env.NODE_OPTIONS = [savedNodeOptions, "--import=" + pathToFileURL(delayedRunner).href].filter(Boolean).join(" ");
+    process.env.AGENT_RESOURCE_COORDINATOR_ROOT = join(workspace, "resource-coordinator");
+    process.env.NODE_OPTIONS = [
+      savedNodeOptions,
+      "--import=" + runnerResourceHook,
+      "--import=" + pathToFileURL(delayedRunner).href,
+    ].filter(Boolean).join(" ");
     process.env.MBM_FULL_TEST_TERMINAL_MARKER = terminalMarker;
     const repetitions = process.platform === "win32" ? 3 : 1;
     for (let iteration = 1; iteration <= repetitions; iteration += 1) {
@@ -94,6 +101,8 @@ if (process.argv[1] === @RUNNER@) {
     else process.env.NODE_OPTIONS = savedNodeOptions;
     if (savedTerminalMarker === undefined) delete process.env.MBM_FULL_TEST_TERMINAL_MARKER;
     else process.env.MBM_FULL_TEST_TERMINAL_MARKER = savedTerminalMarker;
+    if (savedResourceCoordinatorRoot === undefined) delete process.env.AGENT_RESOURCE_COORDINATOR_ROOT;
+    else process.env.AGENT_RESOURCE_COORDINATOR_ROOT = savedResourceCoordinatorRoot;
     await rm(workspace, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   }
 });

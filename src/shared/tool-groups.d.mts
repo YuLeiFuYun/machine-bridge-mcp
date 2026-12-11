@@ -10,6 +10,10 @@ export const PROGRESSIVE_TOOL_GROUPS: Readonly<{
   files: readonly string[];
 }>;
 export function findToolGroup(toolName: unknown): string | null;
+export function expandToolGroupNames(
+  groups: Iterable<unknown> | null | undefined,
+  options?: { includeCore?: boolean },
+): Set<string> | null;
 export function projectToolTypeScriptDeclarations(
   tools:
     | ReadonlyArray<{ name?: string; description?: string; inputSchema?: Record<string, unknown>; outputSchema?: Record<string, unknown> }>

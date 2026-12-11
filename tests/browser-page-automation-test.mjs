@@ -639,6 +639,8 @@ function assert(condition, message) {
 
 async function testRendererRequestCancellation() {
   const operationContractSource = await readFile(new URL("../browser-extension/browser-operation-contract.js", import.meta.url), "utf8");
+  const computerActionsSource = await readFile(new URL("../browser-extension/browser-computer-actions.js", import.meta.url), "utf8");
+  const computerObservationSource = await readFile(new URL("../browser-extension/browser-computer-observation.js", import.meta.url), "utf8");
   const operationsSource = await readFile(new URL("../browser-extension/browser-operations.js", import.meta.url), "utf8");
   const sender = { tab: { id: 1 }, frameId: 0 };
   const savedChrome = context.chrome;
@@ -667,6 +669,8 @@ async function testRendererRequestCancellation() {
       },
     });
     vm.runInContext(operationContractSource, operationsContext, { filename: "browser-operation-contract.js" });
+    vm.runInContext(computerActionsSource, operationsContext, { filename: "browser-computer-actions.js" });
+    vm.runInContext(computerObservationSource, operationsContext, { filename: "browser-computer-observation.js" });
     vm.runInContext(operationsSource, operationsContext, { filename: "browser-operations-cancellation.js" });
     const operations = operationsContext.__machineBridgeBrowserOperations;
     context.chrome = { runtime: { sendMessage(message) {

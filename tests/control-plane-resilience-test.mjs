@@ -24,8 +24,8 @@ import {
   assertWorkerPendingCallAdmission,
   pendingCallAdmission,
   pendingRegistrySnapshot,
-} from "../src/worker/room/pending-calls.ts";
-import { WorkerToolError } from "../src/worker/room/errors.ts";
+} from "../src/worker/daemon/pending-calls.ts";
+import { WorkerToolError } from "../src/worker/core/errors.ts";
 
 await testAuditDispatchBoundaries();
 await testAuditStorageBoundaries();

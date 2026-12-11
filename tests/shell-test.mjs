@@ -3,7 +3,8 @@ import { realpathSync } from "node:fs";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { cloudflareCommand, executionEnv, runExecutable, wranglerCommand } from "../src/local/deploy/shell.mjs";
+import { cloudflareCommand, wranglerCommand } from "../src/local/deploy/shell.mjs";
+import { executionEnv, runExecutable } from "../src/local/process/shell-exec.mjs";
 
 const root = await mkdtemp(join(tmpdir(), "mbm-wrangler-command-"));
 try {

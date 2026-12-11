@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.0.0-beta.224 - 2026-12-11
+
+- Fix CLI entrypoint `MAX_TOOL_RESULT_BYTES` import, restore lint/typecheck/architecture cleanliness, bound `job_id` schemas/regexes (`^job_[A-Za-z0-9_-]{24,128}$`) and `activate_tool_groups` `maxItems`, and enforce `Number.isSafeInteger`, JSON Schema `-0 === +0` equality, and `maximumIssues` early termination in shared argument validation.
+- Harden browser and desktop automation security: single-use `/pair` toolbar bootstrap handoff, `/pair-auth` `Origin` rejection (`403`), DOM-clobbering-safe form submission, open Shadow DOM hit-testing and text search, isolated `create()` extension module scope, strict Swift trust-broker CLI parsing and Secure Enclave Data Protection keychain queries, `withExtendedLifetime` + 0x0 window filtering in macOS background input, symlink-safe native cache checks and 30 s failure-probe cooldown, and `CFRelease` / truncation fixes in JXA inspection.
+- Harden Worker and local runtime boundaries (`src/worker/core/` and runtime domains): per-network-source admission before stateful/global rate limits, `family_authorities` refresh-store compaction, DPoP JTI hashing and future-clock-skew separation, DO channel backpressure/takeover cleanup, non-owner `execMode: "off"` clamping, `account:version` taint/loop isolation, process/lock/symlink/SSH-key safety, and resilient stdio/HTTP-fallback/WS handover lifecycle.
+- Expand Computer Use verification/result-budget/diff/marks edge-case handling, align architecture named-import and `AccountAccessGate` checks, add coverage gates for `computer-use-diff.mjs`, `computer-use-marks.mjs`, and `shell-exec.mjs`, and sync docs and component inventory.
+- Update dependencies for security and maintenance (`ws` to `8.23.1`, `cross-spawn` override to `7.1.2`, `minimatch` override to `11.0.12`, `eslint` to `10.16.0`, and `fast-check` to `4.11.0`) while keeping the audited `cf` (`1.0.0-rc.2`) and `wrangler` (`4.166.0`) toolchain pin unchanged, update GitHub Actions workflows (`github/codeql-action` `v4.39.4`, `actions/dependency-review-action` `v5.0.1`, `ossf/scorecard-action` `v2.6.0`), and isolate the detached managed-job resource coordinator in `full-access-test.mjs`.
+
 ## 3.0.0-beta.223 - 2026-11-22
 
 - Refactor `src/local/` and `src/worker/` into focused domain submodules (`src/local/{agent,automation,cli,core,deploy,files,git,jobs,process,runtime,state,transport}`, `src/worker/{daemon,mcp,oauth,room}`), expand `@ts-check` coverage, and split large automation/runtime/job modules into single-purpose units.

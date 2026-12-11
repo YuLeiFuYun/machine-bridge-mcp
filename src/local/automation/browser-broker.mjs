@@ -337,6 +337,10 @@ function handlePairingAuth(request, response, url, pairingAuth, extensionToken) 
     response.writeHead(403, { "cache-control": "no-store" }).end();
     return;
   }
+  if (request.headers.origin !== undefined && !isAllowedExtensionOrigin(String(request.headers.origin || ""), EXPECTED_EXTENSION_ID)) {
+    response.writeHead(403, { "cache-control": "no-store" }).end();
+    return;
+  }
   const grantId = url.searchParams.get("grant");
   const clientChallenge = url.searchParams.get("challenge");
   if (request.method === "GET") {

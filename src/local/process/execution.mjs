@@ -5,8 +5,8 @@ import { spawn } from "node:child_process";
 import { basename } from "node:path";
 import { stat } from "node:fs/promises";
 import { BoundedOutput } from "../files/workspace-transaction.mjs";
-import { attachChildProcessSettlement, ProcessOutputStream, processFailureMessage, publicProcessToolResult, processCancellationFailure, processChildErrorFailure, processPostSpawnFailure, processPreSpawnFailure, processTimeoutFailure, validateFixedProcessEnvironment } from "./settlement.mjs";
-import { executionEnv, workspaceShellCommand } from "../deploy/shell.mjs";
+import { attachChildProcessSettlement, ProcessOutputStream, processFailureMessage, publicProcessToolResult, redactSensitiveProcessOutput, processCancellationFailure, processChildErrorFailure, processPostSpawnFailure, processPreSpawnFailure, processTimeoutFailure, validateFixedProcessEnvironment } from "./settlement.mjs";
+import { executionEnv, workspaceShellCommand } from "./shell-exec.mjs";
 import { terminateProcessTreeWithEscalation } from "./tree-facade.mjs";
 import { acquireProcessResources, bindProcessResources, releaseProcessResources } from "./resource-process-admission.mjs";
 import { classifyOperationalError } from "../core/log.mjs";
@@ -201,8 +201,9 @@ export class ProcessExecutionService {
     }
     const publicResult = { ...result, ...continuation };
     if (result.code !== 0) {
-      throw new BridgeError("execution_failed", processFailureMessage(publicResult), {
-        details: { process: publicResult },
+      const safeResult = redactedProcessResult(publicResult);
+      throw new BridgeError("execution_failed", processFailureMessage(safeResult), {
+        details: { process: safeResult },
       });
     }
     return publicResult;
@@ -333,8 +334,11 @@ export class ProcessExecutionService {
           }
           const result = processResult(code, stdout, stderr, retainedStdout, retainedStderr);
           if (code === 0 || allowFailure) settle(() => resolvePromise(result));
-          else settle(() => rejectPromise(processPostSpawnFailure(nonReplayableMutation, "nonzero_exit",
-            new BridgeError("execution_failed", processFailureMessage(result), { details: { process: result } }), { process: result })));
+          else {
+            const safeResult = redactedProcessResult(result);
+            settle(() => rejectPromise(processPostSpawnFailure(nonReplayableMutation, "nonzero_exit",
+              new BridgeError("execution_failed", processFailureMessage(safeResult), { details: { process: safeResult } }), { process: safeResult })));
+          }
           }, (error) => {
             const failure = !child?.pid && childError
               ? processPreSpawnFailure(new AggregateError([childError, error], "process spawn failed and resource cleanup was incomplete"), nonReplayableMutation)
@@ -369,4 +373,12 @@ function processResult(code, stdout, stderr, retainedStdout = null, retainedStde
     });
   }
   return result;
+}
+
+function redactedProcessResult(result) {
+  return {
+    ...result,
+    ...(typeof result.stdout === "string" ? { stdout: redactSensitiveProcessOutput(result.stdout) } : {}),
+    ...(typeof result.stderr === "string" ? { stderr: redactSensitiveProcessOutput(result.stderr) } : {}),
+  };
 }

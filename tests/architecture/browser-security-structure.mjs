@@ -17,6 +17,8 @@ const localAutomationFiles = [
   join(root, "browser-extension", "pairing-bootstrap.js"),
   join(root, "browser-extension", "browser-error-boundary.js"),
   join(root, "browser-extension", "browser-operation-contract.js"),
+  join(root, "browser-extension", "browser-computer-actions.js"),
+  join(root, "browser-extension", "browser-computer-observation.js"),
   join(root, "browser-extension", "browser-operations.js"),
   join(root, "browser-extension", "devtools-session.js"),
   join(root, "browser-extension", "devtools-input.js"),
@@ -58,8 +60,9 @@ const pairingContentSource = readFileSync(join(root, "browser-extension", "pairi
 const browserErrorBoundarySource = readFileSync(join(root, "browser-extension", "browser-error-boundary.js"), "utf8");
 const browserOperationContractSource = readFileSync(join(root, "browser-extension", "browser-operation-contract.js"), "utf8");
 const browserOperationsSource = readFileSync(join(root, "browser-extension", "browser-operations.js"), "utf8");
+const browserComputerActionsSource = readFileSync(join(root, "browser-extension", "browser-computer-actions.js"), "utf8");
 const pageAutomationSource = readFileSync(join(root, "browser-extension", "page-automation.js"), "utf8");
-const localToolResultBoundarySource = readFileSync(join(root, "src", "local", "runtime", "call-registry.mjs"), "utf8");
+const localToolResultBoundarySource = readFileSync(join(root, "src", "local", "core", "errors.mjs"), "utf8");
 const browserRequestSettlementSource = readFileSync(join(root, "src", "local", "automation", "browser-extension-protocol.mjs"), "utf8");
 const localAutomationDocsSource = readFileSync(join(root, "docs", "LOCAL_AUTOMATION.md"), "utf8");
 const architectureDocsSource = architectureDocumentation;
@@ -75,14 +78,14 @@ const appAutomationJxaSource = readFileSync(join(root, "src", "local", "automati
 const cliLocalAdminSource = readFileSync(join(root, "src", "local", "cli", "cli-admin.mjs"), "utf8");
 const workerSource = readFileSync(join(root, "src", "worker", "index.ts"), "utf8");
 const workerReadyMessagesSource = readFileSync(join(root, "src", "worker", "daemon", "ready-messages.ts"), "utf8");
-const workerWebSocketProtocolSource = readFileSync(join(root, "src", "worker", "room", "websocket-protocol.ts"), "utf8");
-const workerObservabilitySource = readFileSync(join(root, "src", "worker", "room", "observability.ts"), "utf8");
+const workerWebSocketProtocolSource = readFileSync(join(root, "src", "worker", "core", "websocket-protocol.ts"), "utf8");
+const workerObservabilitySource = readFileSync(join(root, "src", "worker", "core", "observability.ts"), "utf8");
 const workerOAuthControllerSource = readFileSync(join(root, "src", "worker", "oauth", "controller.ts"), "utf8");
 const workerOAuthPageSource = readFileSync(join(root, "src", "worker", "oauth", "authorization-page.ts"), "utf8");
-const workerHttpSource = readFileSync(join(root, "src", "worker", "room", "http.ts"), "utf8");
+const workerHttpSource = readFileSync(join(root, "src", "worker", "core", "http.ts"), "utf8");
 const workerStaticRoutesSource = readFileSync(join(root, "src", "worker", "room", "entry.ts"), "utf8");
 const oauthBrowserNavigationSource = readFileSync(join(root, "tests", "oauth-browser-navigation-test.mjs"), "utf8");
-const workerToolTimeoutSource = readFileSync(join(root, "src", "worker", "room", "tool-timeout.ts"), "utf8");
+const workerToolTimeoutSource = readFileSync(join(root, "src", "worker", "core", "tool-timeout.ts"), "utf8");
 const sharedForegroundTimeoutSource = readFileSync(join(root, "src", "shared", "foreground-timeout.mjs"), "utf8");
 
 if (!workerToolTimeoutSource.includes('from "../../shared/foreground-timeout.mjs"')
@@ -119,7 +122,7 @@ if (/consent\.azure-apim\.net|copilotstudio\.microsoft\.com|\*\.(?:google\.com|g
   throw new Error("authorization HTML retained brittle provider CSP exceptions");
 }
 if (!hasSemanticImport(workerOAuthControllerSource, "./authorization-page.ts", { requiredSymbols: ["authorizationPage", "authorizationRedirectPage"] })
-  || !hasSemanticImport(workerOAuthControllerSource, "../room/http.ts", { requiredSymbols: ["isBrowserNavigationRequest"] })
+  || !hasSemanticImport(workerOAuthControllerSource, "../core/http.ts", { requiredSymbols: ["isBrowserNavigationRequest"] })
   || findSemanticCalls(workerOAuthControllerSource, { callee: "authorizationRedirectPage" }).length === 0
   || findSemanticCalls(workerOAuthControllerSource, { callee: "isBrowserNavigationRequest" }).length === 0
   || !/form-action 'none'/.test(workerOAuthPageSource)
@@ -159,7 +162,8 @@ if (!appAutomationJxaSource.includes("item.role === 'AXSecureTextField'") || !ap
 }
 const fixedWorkerModules = [
   "browser-error-boundary.js", "broker-auth.js", "pairing-bootstrap.js", "devtools-session.js",
-  "devtools-input.js", "devtools-observation.js", "browser-operation-contract.js", "browser-operations.js",
+  "devtools-input.js", "devtools-observation.js", "browser-operation-contract.js",
+  "browser-computer-actions.js", "browser-computer-observation.js", "browser-operations.js",
 ];
 const importScriptsCall = serviceWorkerSource.match(/importScripts\(([^;]+)\);/)?.[0] || "";
 if (!fixedWorkerModules.every((name) => importScriptsCall.includes(`"${name}"`))
@@ -192,12 +196,12 @@ for (const obsolete of ["func: inspectDocument", "func: performAction", "func: p
 if (!pageAutomationSource.includes("__machineBridgePageAutomation") || !pageAutomationSource.includes("shadowRoot") || !pageAutomationSource.includes("waitForActionable") || !pageAutomationSource.includes("refFor")) {
   throw new Error("browser page automation module is missing its fixed API or open Shadow DOM traversal");
 }
-if (!browserOperationsSource.includes("performPageAction") || !browserOperationsSource.includes("safeToFallback")) throw new Error("browser operations lost fixed trusted-input integration or replay protection");
+if (!browserOperationsSource.includes("performPageAction") || !browserComputerActionsSource.includes("safeToFallback")) throw new Error("browser operations lost fixed trusted-input integration or replay protection");
 if (!serviceWorkerSource.includes('BROWSER_EXTENSION_PROTOCOL = 3') || !serviceWorkerSource.includes('hello_ack') || !serviceWorkerSource.includes('capabilities:')) throw new Error("browser extension lost its acknowledged versioned capability handshake");
 if (!serviceWorkerSource.includes("extension_id: chrome.runtime.id")) throw new Error("browser extension hello no longer binds its runtime identity");
 for (const [name, source] of [
   ["src/worker/index.ts", workerSource],
-  ["src/worker/room/websocket-protocol.ts", workerWebSocketProtocolSource],
+  ["src/worker/core/websocket-protocol.ts", workerWebSocketProtocolSource],
   ["browser-extension/service-worker.js", serviceWorkerSource],
   ["browser-extension/browser-error-boundary.js", browserErrorBoundarySource],
 ]) {
@@ -215,7 +219,7 @@ if (!workerSource.includes('from "./daemon/ready-messages.ts"')
   throw new Error("Worker result handling no longer separates acknowledged owner-missing late results from rejected stale connections");
 }
 
-if (!workerSource.includes('from "./room/websocket-protocol.ts"')
+if (!workerSource.includes('from "./core/websocket-protocol.ts"')
     || !workerWebSocketProtocolSource.includes("function sendWebSocketQuietly")
     || !workerWebSocketProtocolSource.includes("function closeWebSocketQuietly")) {
   throw new Error("Worker WebSocket best-effort cleanup is not centralized behind the protocol boundary");

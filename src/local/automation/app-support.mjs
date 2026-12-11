@@ -1,6 +1,8 @@
 import { opendir, realpath } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import process from "node:process";
+import { BridgeError } from "../core/errors.mjs";
+import { requireIntegerInRange } from "../../shared/numbers.mjs";
 import { classifyOperationalError } from "../core/log.mjs";
 import { applicationInputOutcomeUnknown } from "./computer-use-contracts.mjs";
 
@@ -331,9 +333,7 @@ export function optionalBoolean(value, label, fallback) {
 }
 
 export function clampInt(value, fallback, min, max) {
-  if (value === undefined) return fallback;
-  if (!Number.isSafeInteger(value) || value < min || value > max) throw new Error(`expected an integer from ${min} to ${max}`);
-  return value;
+  return requireIntegerInRange(value, fallback, min, max);
 }
 
 export function isPng(value) {
@@ -343,5 +343,12 @@ export function isPng(value) {
 }
 
 export function powershellSingleQuotedLiteral(value) {
-  return `'${String(value).replaceAll("'", "''")}'`;
+  const text = String(value);
+  if (/[\0\r\n]/.test(text)) {
+    throw new BridgeError("invalid_request", "PowerShell literal must not contain NUL or line-break characters", {
+      details: { reason: "invalid_powershell_literal" },
+    });
+  }
+  // PowerShell treats Unicode smart single quotes (U+2018..U+201B) identically to ASCII "'".
+  return `'${text.replace(/['\u2018\u2019\u201a\u201b]/g, "$&$&")}'`;
 }

@@ -126,6 +126,23 @@ assertIssue(exhaustive.validate("exhaustive", { name: "ab" }), "", "required");
 assertIssue(exhaustive.validate("exhaustive", { name: "ab", number: 1, flag: true, variant: null, custom: true }), "", "maxProperties");
 assertIssue(exhaustive.validate("exhaustive", { name: "ab", number: Number.POSITIVE_INFINITY }), "/number", "type");
 
+const edgeCases = compileToolArgumentValidators([{
+  name: "edge",
+  inputSchema: {
+    type: "object",
+    properties: {
+      intVal: { type: "integer" },
+      zeroConst: { const: 0 },
+      zeroEnum: { enum: [0] },
+      list: { type: "array", items: { type: "integer" } },
+    },
+  },
+}], { maximumIssues: 2 });
+assertIssue(edgeCases.validate("edge", { intVal: Number.MAX_SAFE_INTEGER + 1 }), "/intVal", "type");
+assert(edgeCases.validate("edge", { zeroConst: -0, zeroEnum: -0 }).valid, "-0 failed JSON Schema equality with 0");
+const cappedIssues = edgeCases.validate("edge", { list: ["a", "b", "c", "d", "e"] });
+assert(cappedIssues.issues.length === 2, "maximumIssues cap did not bound array issues");
+
 expectSchemaFailure({ type: "object", $schema: "http://json-schema.org/draft-07/schema#" }, "unsupported JSON Schema dialect");
 expectSchemaFailure({ type: "object", $ref: "https://example.com/schema.json" }, "unsupported JSON Schema keyword: $ref");
 expectSchemaFailure({ type: "object", pattern: "[" }, "valid ECMAScript regular expression");

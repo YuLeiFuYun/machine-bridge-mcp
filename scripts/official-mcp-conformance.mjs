@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { lstatSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { runExecutable } from "../src/local/deploy/shell.mjs";
+import { runExecutable } from "../src/local/process/shell-exec.mjs";
 import { nestedNpmEnvironment } from "../src/local/deploy/npm.mjs";
 import { readBoundedRegularFileSync } from "../src/local/core/secure-file.mjs";
 import { releaseDiagnostic } from "./release-diagnostic.mjs";

@@ -98,7 +98,7 @@ export class ResourceCoordinator {
           const lease = this.createLease(decision.reservation ? { ...effectiveRequest, ...decision.reservation } : effectiveRequest, options.cwd);
           removeResourceWaiter(this.waitersDir, waiter);
           return { decision, lease };
-        }, Math.max(1, Math.min(PROCESS_OWNERSHIP_LOCK_WAIT_MS, waitMs - (performance.now() - started))));
+        }, Math.min(PROCESS_OWNERSHIP_LOCK_WAIT_MS, Math.max(500, waitMs - (performance.now() - started))));
         lastDecision = result.decision;
         if (result.lease) return new ResourceLease(this, result.lease, result.lease.request);
         if (!resourceAdmissionDecisionRetryable(lastDecision)) throw new ResourceAdmissionError(lastDecision);

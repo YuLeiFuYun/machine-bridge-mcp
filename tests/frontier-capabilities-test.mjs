@@ -16,7 +16,7 @@ import { pairCommand, verifyCommand } from "../src/local/cli/cli-admin.mjs";
 import { classifyOperation, classifyReversibility, loadPrivacyDenylistCached } from "../src/local/core/operation-risk.mjs";
 import { resolveTrustedGitExecutable } from "../src/local/core/trusted-executable.mjs";
 import { RuntimeObservability } from "../src/local/runtime/observability.mjs";
-import { StuckLoopDetector, ToolExecutor } from "../src/local/runtime/tool-executor.mjs";
+import { StuckLoopDetector, ToolExecutor, classifyToolInformationFlow } from "../src/local/runtime/tool-executor.mjs";
 import { buildRuntimeInfo } from "../src/local/runtime/runtime-services.mjs";
 import { projectRuntimeInfo } from "../src/local/runtime/runtime-projections.mjs";
 import { MCP_2025_PROTOCOL_VERSION, McpController } from "../src/worker/mcp/controller.ts";
@@ -625,8 +625,8 @@ test("ToolExecutor isolates principals, ignores benign reads and non-tracked err
 
   const acctOneReq = { origin: "relay", authorization: { accountId: "acct-one", role: "owner" } };
   await executor.execute("browser_screenshot", { tab_id: 1 }, acctOneReq);
-  assert.equal(executor.taintSnapshot("account:acct-one:::").untrusted_content_seen, true);
-  assert.equal(executor.taintSnapshot("account:acct-two:::").untrusted_content_seen, false);
+  assert.equal(executor.taintSnapshot("account:acct-one:").untrusted_content_seen, true);
+  assert.equal(executor.taintSnapshot("account:acct-two:").untrusted_content_seen, false);
   assert.equal(executor.taintSnapshot("local").untrusted_content_seen, false);
 
   await executor.execute("computer_observe", { surface: "browser" }, acctOneReq);
@@ -1038,4 +1038,72 @@ test("Managed job worktree preflight/finally cleanup, read-only CLI verify/pair,
   } finally {
     rmSync(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   }
+});
+
+test("classifyToolInformationFlow, opt-in enforceTaintGate, and extraMiddleware hooks work end-to-end", async () => {
+  assert.deepEqual(classifyToolInformationFlow("browser_get_source", { tab_id: 1 }), { confidentiality: "public", integrity: "untrusted" });
+  assert.deepEqual(classifyToolInformationFlow("computer_observe", { surface: "browser" }), { confidentiality: "public", integrity: "untrusted" });
+  assert.deepEqual(classifyToolInformationFlow("computer_observe", { surface: "application" }), { confidentiality: "public", integrity: "trusted" });
+  assert.deepEqual(classifyToolInformationFlow("list_local_resources", {}), { confidentiality: "sensitive", integrity: "trusted" });
+  assert.deepEqual(classifyToolInformationFlow("write_file", { path: "a.txt", value_resource: "res_1" }), { confidentiality: "sensitive", integrity: "trusted" });
+  assert.deepEqual(classifyToolInformationFlow("read_file", { path: "README.md" }), { confidentiality: "workspace", integrity: "trusted" });
+
+  const obs = new RuntimeObservability();
+  const seenFlows = [];
+  const hookOrder = [];
+  let seq = 0;
+  const executor = new ToolExecutor({
+    enforceTaintGate: true,
+    extraMiddleware: [
+      async (operation, next) => {
+        hookOrder.push(`before:${operation.tool}`);
+        seenFlows.push({ tool: operation.tool, flow: operation.context.informationFlow });
+        if (operation.args?.path === "short-circuit.txt") {
+          return { content: "intercepted", short_circuited: true };
+        }
+        const out = await next(operation);
+        hookOrder.push(`after:${operation.tool}`);
+        return out;
+      },
+    ],
+    handlers: {
+      browser_get_source: async () => ({ html: "<p>external</p>" }),
+      read_file: async () => ({ content: "local" }),
+      exec_command: async () => ({ code: 0, stdout: "ok" }),
+    },
+    policyGate: { assert() {} },
+    accountAccessGate: { authority: () => ({ principal: { kind: "local", role: "owner" } }) },
+    callRegistry: {
+      open: (ctx) => ({ callId: `ifc-${++seq}`, ...ctx }),
+      finish() {},
+      bindPrincipal() {},
+      throwIfCancelled() {},
+    },
+    observability: obs,
+    logger: { event() {} },
+  });
+
+  const preTaint = await executor.execute("exec_command", { command: "echo before" });
+  assert.equal(preTaint.code, 0);
+
+  const intercepted = await executor.execute("read_file", { path: "short-circuit.txt" });
+  assert.equal(intercepted.short_circuited, true);
+
+  await executor.execute("browser_get_source", { tab_id: 1 });
+  assert.equal(executor.taintSnapshot().untrusted_content_seen, true);
+
+  const safeAfterTaint = await executor.execute("read_file", { path: "README.md" });
+  assert.equal(safeAfterTaint.content, "local");
+
+  await assert.rejects(
+    () => executor.execute("exec_command", { command: "echo blocked" }),
+    (error) => error?.code === "policy_denied"
+      && error?.details?.reason === "taint_gate_enforced"
+      && error?.details?.information_flow?.confidentiality === "workspace",
+  );
+
+  assert.deepEqual(seenFlows[0], { tool: "exec_command", flow: { confidentiality: "workspace", integrity: "trusted" } });
+  assert.deepEqual(seenFlows[2], { tool: "browser_get_source", flow: { confidentiality: "public", integrity: "untrusted" } });
+  assert.equal(hookOrder[0], "before:exec_command");
+  assert.equal(hookOrder[1], "after:exec_command");
 });

@@ -1,7 +1,8 @@
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { ensureCloudflareToolchain } from "./wrangler-toolchain.mjs";
-import { runCf as defaultRunCf, runExecutable } from "./shell.mjs";
+import { runCf as defaultRunCf } from "./shell.mjs";
+import { runExecutable } from "../process/shell-exec.mjs";
 import { packageRoot } from "../core/timing.mjs";
 import { readBoundedRegularFileSync } from "../core/secure-file.mjs";
 

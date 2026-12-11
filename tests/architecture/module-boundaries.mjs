@@ -55,9 +55,14 @@ for (const name of modules) {
   graph.set(file, dependencies);
 }
 
+// Default-strict domain boundary classification: only the explicit adapter modules and
+// explicit orchestration/composition consumers may import adapters. Every other module in
+// src/local is automatically enforced as a domain boundary module that cannot import any
+// adapter, eliminating centralized merge-conflict lists for parallel domain development.
 const adapterModules = new Set([
   "cli/cli-activate.mjs",
   "cli/cli.mjs",
+  "cli/stdio.mjs",
   "core/idle-sleep-assertions.mjs",
   "deploy/hardened-npm.mjs",
   "deploy/service-handoff.mjs",
@@ -70,202 +75,84 @@ const adapterModules = new Set([
   "transport/daemon-process.mjs",
   "transport/network-proxy.mjs",
   "transport/relay-connection.mjs",
-  "transport/stdio.mjs",
 ]);
-const boundaryModules = new Set([
-  "agent/agent-context.mjs",
-  "agent/agent-contract.mjs",
-  "agent/agent-memory.mjs",
-  "agent/agent-skill-discovery.mjs",
-  "agent/default-instructions.mjs",
-  "agent/symbol-outline.mjs",
-  "automation/app-automation.mjs",
-  "automation/app-macos-jxa.mjs",
-  "automation/browser-broker-routes.mjs",
-  "automation/browser-broker.mjs",
-  "automation/browser-commands.mjs",
-  "automation/browser-extension-protocol.mjs",
-  "automation/browser-observation.mjs",
-  "automation/browser-operation-service.mjs",
-  "automation/browser-pairing.mjs",
-  "automation/computer-use-capture.mjs",
-  "automation/computer-use-contracts.mjs",
-  "automation/computer-use-dispatch.mjs",
-  "automation/computer-use-geometry.mjs",
-  "automation/computer-use-observation.mjs",
-  "automation/computer-use-policies.mjs",
-  "automation/computer-use-result-budget.mjs",
-  "automation/computer-use-verify.mjs",
-  "automation/computer-use.mjs",
-  "automation/macos-background-input.mjs",
-  "cli/state-inventory.mjs",
-  "core/authority.mjs",
-  "core/errors.mjs",
-  "core/exclusive-file.mjs",
-  "core/filesystem-identity.mjs",
-  "core/operation-risk.mjs",
-  "core/policy.mjs",
-  "core/timing.mjs",
-  "deploy/cf-network-integrity.mjs",
-  "deploy/npm.mjs",
-  "deploy/service-contracts.mjs",
-  "deploy/service-support.mjs",
-  "files/project-metadata.mjs",
-  "files/project.mjs",
-  "files/workspace-file-service.mjs",
-  "files/workspace-search.mjs",
-  "files/workspace-transaction.mjs",
-  "git/git-contracts.mjs",
-  "git/git-safety.mjs",
-  "git/git-service.mjs",
-  "jobs/capacity-maintenance.mjs",
-  "jobs/directory.mjs",
-  "jobs/execution.mjs",
-  "jobs/plan.mjs",
-  "jobs/projection.mjs",
-  "jobs/runner-claim.mjs",
-  "jobs/runner-lifecycle.mjs",
-  "process/execution-limits.mjs",
-  "process/execution.mjs",
-  "process/resource-admission-policy.mjs",
-  "process/resource-admission.mjs",
-  "process/resource-command-profile.mjs",
-  "process/resource-host.mjs",
-  "process/resource-leases.mjs",
-  "process/resource-light-command.mjs",
-  "process/resource-metrics.mjs",
-  "process/resource-process-admission.mjs",
-  "process/resource-release-control.mjs",
-  "process/resource-waiters.mjs",
-  "process/process-sessions.mjs",
-  "process/settlement.mjs",
-  "process/tracker.mjs",
-  "process/tree-facade.mjs",
-  "process/tree-snapshot.mjs",
-  "runtime/call-helpers.mjs",
-  "runtime/call-registry.mjs",
-  "runtime/observability.mjs",
-  "runtime/runtime-projections.mjs",
-  "runtime/runtime-services.mjs",
-  "runtime/tool-executor.mjs",
-  "state/state-locks-meta.mjs",
-  "state/state-locks.mjs",
-  "state/state-secrets.mjs",
-  "state/state-storage.mjs",
-  "state/worker-secret-file.mjs",
-  "transport/relay-classification.mjs",
-  "transport/relay-diagnostics.mjs",
-  "transport/relay-heartbeat.mjs",
-  "transport/relay-recovery.mjs",
-  "transport/stdio-task-projection.mjs",
-]);
-const internalModules = new Set([
-  "automation/app-support.mjs",
-  "automation/browser-bridge.mjs",
-  "automation/computer-use-verification.mjs",
+const adapterConsumers = new Set([
   "cli/cli-account.mjs",
   "cli/cli-admin.mjs",
-  "cli/cli-idle-sleep.mjs",
   "cli/workspace-profile-migration.mjs",
-  "core/log.mjs",
-  "core/patch.mjs",
-  "core/runtime-node.mjs",
-  "core/secure-file.mjs",
-  "core/trusted-executable.mjs",
   "deploy/cf-project.mjs",
-  "deploy/service-owner.mjs",
   "deploy/service-runtime.mjs",
   "deploy/shell.mjs",
-  "files/workspace-paths.mjs",
-  "git/git-content.mjs",
-  "jobs/capacity.mjs",
-  "jobs/dependencies.mjs",
-  "jobs/listing.mjs",
-  "jobs/manager.mjs",
-  "jobs/redaction.mjs",
-  "jobs/retention.mjs",
   "jobs/runner.mjs",
-  "jobs/terminal-base.mjs",
-  "jobs/transient-recovery-capacity.mjs",
-  "process/identity.mjs",
-  "process/resource-build-concurrency.mjs",
-  "process/resource-host-window.mjs",
-  "process/resource-lang-concurrency.mjs",
-  "process/resource-xcode.mjs",
-  "process/session-helpers.mjs",
-  "process/tree.mjs",
-  "runtime/full-access-probe.mjs",
-  "runtime/resource-operations.mjs",
-  "runtime/runtime-activation.mjs",
   "runtime/runtime-diagnostics.mjs",
-  "runtime/runtime-relay-drain.mjs",
   "runtime/runtime.mjs",
-  "runtime/security-audit-log.mjs",
-  "runtime/security-audit-store.mjs",
-  "state/account-admin.mjs",
-  "state/device-identity.mjs",
-  "state/device-root-provider.mjs",
-  "state/macos-trust-broker.mjs",
-  "state/ssh-key.mjs",
   "state/state.mjs",
-  "state/worker-identity-contract.mjs",
   "transport/daemon-http-relay-protocol.mjs",
-  "transport/daemon-http-relay.mjs",
   "transport/resilient-relay.mjs",
 ]);
-
-// Default-deny classification: every local module is adapter, boundary, or internal. A new
-// module cannot be added without an explicit ownership decision, and a module cannot be
-// silently reclassified into two categories.
-const moduleClassification = new Map();
-for (const [category, names] of [["adapter", adapterModules], ["boundary", boundaryModules], ["internal", internalModules]]) {
+for (const [category, names] of [["adapter", adapterModules], ["adapter-consumer", adapterConsumers]]) {
   for (const name of names) {
-    if (moduleClassification.has(name)) throw new Error(`local module ${name} is classified as both ${moduleClassification.get(name)} and ${category}`);
-    moduleClassification.set(name, category);
+    if (!modules.includes(name)) throw new Error(`local module classification references missing ${category} module ${name}`);
   }
+}
+for (const name of adapterModules) {
+  if (adapterConsumers.has(name)) throw new Error(`local module ${name} is classified as both adapter and adapter-consumer`);
 }
 for (const name of modules) {
-  if (!moduleClassification.has(name)) throw new Error(`local module ${name} has no explicit architecture classification`);
-}
-for (const [name, category] of moduleClassification) {
-  if (!modules.includes(name)) throw new Error(`local module classification references missing ${category} module ${name}`);
-}
-for (const name of boundaryModules) {
+  if (adapterModules.has(name) || adapterConsumers.has(name)) continue;
   const file = join(localRoot, name);
-  if (!graph.has(file)) throw new Error(`architecture boundary module is missing: ${name}`);
   for (const dependency of graph.get(file) || []) {
-    const dependencyName = relative(localRoot, dependency);
-    if (adapterModules.has(dependencyName)) throw new Error(`${name} crosses the domain/adapter boundary by importing ${dependencyName}`);
+    const dependencyName = relative(localRoot, dependency).replaceAll("\\", "/");
+    if (adapterModules.has(dependencyName)) {
+      throw new Error(`${name} crosses the domain/adapter boundary by importing ${dependencyName}`);
+    }
   }
 }
 
+// Strict full-domain acyclic DAG for all 12 src/local domains.
 const localDomainAllowed = new Map([
   ["core", new Set(["core"])],
   ["files", new Set(["files", "core"])],
   ["agent", new Set(["agent", "core", "files"])],
+  ["process", new Set(["process", "core", "files"])],
   ["git", new Set(["git", "core", "process"])],
+  ["state", new Set(["state", "core", "files", "process"])],
+  ["automation", new Set(["automation", "core", "state"])],
+  ["jobs", new Set(["jobs", "core", "process", "state"])],
+  ["transport", new Set(["transport", "core", "process", "state"])],
+  ["deploy", new Set(["deploy", "core", "process", "state", "transport"])],
+  ["runtime", new Set(["runtime", "agent", "automation", "core", "files", "git", "jobs", "process", "state", "transport"])],
+  ["cli", new Set(["cli", "automation", "core", "deploy", "jobs", "process", "runtime", "state", "transport"])],
 ]);
 for (const [file, deps] of graph) {
   const fromRel = relative(localRoot, file).replaceAll("\\", "/");
   const fromDomain = fromRel.split("/")[0];
   const allowed = localDomainAllowed.get(fromDomain);
+  if (!allowed) throw new Error(`local domain ${fromDomain} has no explicit DAG entry in localDomainAllowed`);
   for (const dependency of deps) {
     const toRel = relative(localRoot, dependency).replaceAll("\\", "/");
     const toDomain = toRel.split("/")[0];
-    if (allowed && !allowed.has(toDomain)) {
+    if (!allowed.has(toDomain)) {
       throw new Error(`local domain module ${fromRel} violates ${fromDomain}/ DAG boundary by importing ${toRel}`);
-    }
-    if (fromDomain !== "cli" && toDomain === "cli") {
-      throw new Error(`local domain module ${fromRel} violates cli/ top-layer boundary by importing ${toRel}`);
     }
   }
 }
 
+// Strict full-domain acyclic DAG for all 5 src/worker domains.
+const workerDomainAllowed = new Map([
+  ["core", new Set(["core"])],
+  ["oauth", new Set(["oauth", "core"])],
+  ["daemon", new Set(["daemon", "core", "oauth"])],
+  ["mcp", new Set(["mcp", "core", "oauth"])],
+  ["room", new Set(["room", "core", "daemon", "mcp", "oauth"])],
+]);
 const workerRootDir = join(root, "src", "worker");
 for (const workerFile of collectExecutableFiles(workerRootDir).filter((entry) => entry.endsWith(".ts"))) {
   const fromWorkerRel = relative(workerRootDir, workerFile).replaceAll("\\", "/");
   if (!fromWorkerRel.includes("/")) continue;
   const fromWorkerDomain = fromWorkerRel.split("/")[0];
+  const allowedWorker = workerDomainAllowed.get(fromWorkerDomain);
+  if (!allowedWorker) throw new Error(`worker domain ${fromWorkerDomain} has no explicit DAG entry in workerDomainAllowed`);
   const workerSource = readFileSync(workerFile, "utf8");
   for (const specifier of moduleSpecifiers(workerSource, workerFile).filter((value) => value.startsWith("."))) {
     const resolvedWorker = resolve(dirname(workerFile), specifier);
@@ -275,8 +162,8 @@ for (const workerFile of collectExecutableFiles(workerRootDir).filter((entry) =>
       throw new Error(`worker submodule ${fromWorkerRel} may not import root entrypoint index.ts`);
     }
     const toWorkerDomain = toWorkerRel.split("/")[0];
-    if (fromWorkerDomain === "mcp" && toWorkerDomain === "daemon") {
-      throw new Error(`worker mcp module ${fromWorkerRel} may not import daemon module ${toWorkerRel}`);
+    if (!allowedWorker.has(toWorkerDomain)) {
+      throw new Error(`worker domain module ${fromWorkerRel} violates ${fromWorkerDomain}/ DAG boundary by importing ${toWorkerRel}`);
     }
   }
 }
@@ -296,8 +183,9 @@ for (const name of ["process/tree-snapshot.mjs", "process/identity.mjs", "proces
 //   - total source lines may not grow without a deliberate budget bump,
 //   - the number of large files may not increase (splitting is free, accreting is not),
 //   - one absolute ceiling stops a single file from absorbing everyone else's headroom.
+// 3.0.0-beta.224 review: raised totalLines 65500 -> 66000 for P0-P3 security, OAuth/DPoP, DO channel, taint/authority, transport, and native/extension hardening.
 const lineBudget = Object.freeze({
-  totalLines: 65_500,
+  totalLines: 66_000,
   largestFile: 1_850,
   over600Files: 15,
   over1000Files: 2,
@@ -353,6 +241,8 @@ for (const [name, maximum] of Object.entries(structuralPins)) {
 
 for (const file of [
   ...modules.map((name) => join(localRoot, name)),
+  join(root, "browser-extension", "browser-computer-actions.js"),
+  join(root, "browser-extension", "browser-computer-observation.js"),
   join(root, "browser-extension", "browser-operations.js"),
   join(root, "browser-extension", "page-automation.js"),
 ]) {
@@ -425,7 +315,7 @@ if (!resourceAdmissionSource.includes('from "./resource-waiters.mjs"') || resour
 if (!resourceAdmissionSource.includes("withResourceTransactionLock") || resourceAdmissionSource.includes("withOwnerStateLock")) {
   throw new Error("resource admission lost the resource-specific transaction-lock boundary required for rolling activation");
 }
-for (const required of ["PROCESS_OWNERSHIP_LOCK_WAIT_MS = 30_000", "Math.min(PROCESS_OWNERSHIP_LOCK_WAIT_MS, waitMs - (performance.now() - started))", "}, PROCESS_OWNERSHIP_LOCK_WAIT_MS);"]) {
+for (const required of ["PROCESS_OWNERSHIP_LOCK_WAIT_MS = 30_000", "Math.min(PROCESS_OWNERSHIP_LOCK_WAIT_MS, Math.max(500, waitMs - (performance.now() - started)))", "}, PROCESS_OWNERSHIP_LOCK_WAIT_MS);"]) {
   if (!resourceAdmissionSource.includes(required)) throw new Error(`resource coordinator lost operation-bounded transaction-lock waiting: ${required}`);
 }
 const resourceTransactionLockSource = readFileSync(join(localRoot, "process", "resource-waiters.mjs"), "utf8");
@@ -684,7 +574,7 @@ if (!resourceProcessAdmissionSource.includes("{ ...request, ...lease.request }")
 for (const [name, required] of [["process/execution.mjs", "acquireProcessResources"], ["process/process-sessions.mjs", "acquireProcessResources"], ["jobs/runner.mjs", "acquireProcessResources"]]) {
   if (!readFileSync(join(localRoot, name), "utf8").includes(required)) throw new Error(`${name} bypasses shared machine resource admission`);
 }
-for (const name of ["process/execution.mjs", "process/tracker.mjs", "jobs/runner.mjs", "deploy/shell.mjs"]) {
+for (const name of ["process/execution.mjs", "process/tracker.mjs", "jobs/runner.mjs", "process/shell-exec.mjs"]) {
   const source = readFileSync(join(localRoot, name), "utf8");
   const sessionSpec = name.startsWith("process/") ? 'from "./process-sessions.mjs"' : 'from "../process/process-sessions.mjs"';
   const treeSpec = name.startsWith("process/") ? 'from "./tree-facade.mjs"' : 'from "../process/tree-facade.mjs"';
@@ -753,8 +643,8 @@ if (!operationTargetRedaction.includes("Object.create(null)")) {
   throw new Error("operation-risk audit target redaction regained an Object.prototype-backed dynamic-key map");
 }
 const localLogSource = readFileSync(join(localRoot, "core", "log.mjs"), "utf8");
-const workerObservabilitySource = readFileSync(join(root, "src", "worker", "room", "observability.ts"), "utf8");
-const workerEdgeLogSource = readFileSync(join(root, "src", "worker", "room", "observability.ts"), "utf8");
+const workerObservabilitySource = readFileSync(join(root, "src", "worker", "core", "observability.ts"), "utf8");
+const workerEdgeLogSource = readFileSync(join(root, "src", "worker", "core", "observability.ts"), "utf8");
 for (const [name, source] of [["local log", localLogSource], ["Worker observability", workerObservabilitySource], ["Worker edge log", workerEdgeLogSource]]) {
   if (!source.includes("Object.create(null)")) throw new Error(`${name} structured fields regained an Object.prototype-backed dynamic-key map`);
 }
@@ -808,7 +698,7 @@ for (const name of ["automation/browser-extension-protocol.mjs", "deploy/shell.m
   if (source.includes('from "../state/state.mjs"')) throw new Error(`${name} regained an unnecessary state dependency for static package identity`);
   if (!source.includes('from "../core/timing.mjs"')) throw new Error(`${name} lost the shared static package identity boundary`);
 }
-for (const name of ["cli/cli.mjs", "cli/cli-account.mjs", "transport/stdio.mjs"]) {
+for (const name of ["cli/cli.mjs", "cli/cli-account.mjs", "cli/stdio.mjs"]) {
   const source = readFileSync(join(localRoot, name), "utf8");
   if (source.includes('readFileSync(resolve(packageRoot, "package.json")') || source.includes('new URL("../../package.json", import.meta.url)')) {
     throw new Error(`${name} regained duplicate root package identity parsing`);
@@ -1271,14 +1161,14 @@ if (workerSecretBoundary.includes("options.lstatSync || lstatSync") || (workerSe
   throw new Error("Worker secret lifecycle regained Number-backed cleanup identity observations");
 }
 const localPolicySource = readFileSync(join(localRoot, "core", "policy.mjs"), "utf8");
-const workerPolicySource = readFileSync(join(root, "src", "worker", "room", "policy.ts"), "utf8");
+const workerPolicySource = readFileSync(join(root, "src", "worker", "core", "policy.ts"), "utf8");
 if (!localPolicySource.includes('policy-contract.json') || !workerPolicySource.includes('policy-contract.json')) {
   throw new Error("local and Worker policy enforcement do not share the generated policy contract");
 }
 const workerIndexBoundary = readFileSync(join(root, "src", "worker", "index.ts"), "utf8");
 const daemonWebSocketControllerBoundary = readFileSync(join(root, "src", "worker", "daemon", "websocket-controller.ts"), "utf8");
 const workerEntryBoundary = readFileSync(join(root, "src", "worker", "room", "entry.ts"), "utf8");
-const workerHttpBoundary = readFileSync(join(root, "src", "worker", "room", "http.ts"), "utf8");
+const workerHttpBoundary = readFileSync(join(root, "src", "worker", "core", "http.ts"), "utf8");
 for (const removedHeader of ["mcp-session-id", "last-event-id"]) {
   if (workerHttpBoundary.includes(`\"${removedHeader}\"`)) {
     throw new Error(`Worker CORS allowlist regained removed MCP header: ${removedHeader}`);
@@ -1316,14 +1206,14 @@ for (const duplicate of [
 }
 const workerCompositionBoundary = `${workerIndexBoundary}\n${daemonWebSocketControllerBoundary}`;
 for (const module of [
-  "room/pending-calls", "room/policy", "room/errors", "room/http", "oauth/state", "oauth/controller",
-  "room/observability", "mcp/access", "mcp/controller", "mcp/response-proxy", "room/server-info",
-  "room/entry", "room/tool-timeout", "daemon/liveness", "daemon/registry", "daemon/channel",
+  "daemon/pending-calls", "core/policy", "core/errors", "core/http", "oauth/state", "oauth/controller",
+  "core/observability", "mcp/access", "mcp/controller", "mcp/response-proxy", "room/server-info",
+  "room/entry", "core/tool-timeout", "daemon/liveness", "daemon/registry", "daemon/channel",
   "daemon/http-controller", "daemon/ready-messages", "daemon/websocket-controller",
 ]) {
   if (!workerCompositionBoundary.includes(`./${module}`)) throw new Error(`Worker composition lost boundary module: ${module}`);
 }
-for (const required of ["respondWithoutDurableObject", "admitGlobalStatefulRequest", "admitStatefulRequest", "./observability.ts", "../mcp/response-proxy.ts"]) {
+for (const required of ["respondWithoutDurableObject", "admitGlobalStatefulRequest", "admitStatefulRequest", "../core/observability.ts", "../mcp/response-proxy.ts"]) {
   if (!workerEntryBoundary.includes(required)) throw new Error(`outer Worker entry lost boundary module: ${required}`);
 }
 const daemonHttpControllerBoundary = readFileSync(join(root, "src", "worker", "daemon", "http-controller.ts"), "utf8");
@@ -1493,21 +1383,21 @@ const localInfoProjectionBoundary = readFileSync(join(localRoot, "runtime", "run
 for (const required of ["projectRuntimeInfo", 'detail !== "summary"', "compactProcesses", "compactCapacity"]) {
   if (!localInfoProjectionBoundary.includes(required)) throw new Error(`local server_info lost compact/full projection boundary: ${required}`);
 }
-const pendingCallsBoundary = readFileSync(join(root, "src", "worker", "room", "pending-calls.ts"), "utf8");
+const pendingCallsBoundary = readFileSync(join(root, "src", "worker", "daemon", "pending-calls.ts"), "utf8");
 for (const required of [
   "register(input", "detachSocket", "rebindInstance", "resultOwnership",
   "assertPendingCallRegistration", "pendingCallTimeoutMaximumMs", "readJobCallsForAccount",
 ]) {
   if (!pendingCallsBoundary.includes(required)) throw new Error(`pending-call registry lost bounded JSON-call semantics: ${required}`);
 }
-const pendingRegistrationBoundary = readFileSync(join(root, "src", "worker", "room", "pending-calls.ts"), "utf8");
+const pendingRegistrationBoundary = readFileSync(join(root, "src", "worker", "daemon", "pending-calls.ts"), "utf8");
 for (const required of [
   "pendingCallTimeoutMaximumMs", "maximumOrdinaryRelayToolTimeoutMs", "maximumRelayToolTimeoutMs",
   "MAX_PENDING_READ_JOB_CALLS_PER_ACCOUNT", "pendingReadJobCallsForAccount", "toolCallAdmission",
 ]) {
   if (!pendingRegistrationBoundary.includes(required)) throw new Error(`pending-call registration policy lost tool-specific timeout or per-account fairness: ${required}`);
 }
-const pendingCapacityBoundary = readFileSync(join(root, "src", "worker", "room", "pending-calls.ts"), "utf8");
+const pendingCapacityBoundary = readFileSync(join(root, "src", "worker", "daemon", "pending-calls.ts"), "utf8");
 for (const required of [
   "pendingCapacityProjection", "pre_dispatch_waiters", "capacity_active_ordinary", "capacity_active_reserved",
   "MAX_PENDING_READ_JOB_CALLS_PER_ACCOUNT = 8", "pendingReadJobCallsForAccount", 'record.tool === "read_job"',
@@ -1633,6 +1523,21 @@ function collectExecutableFiles(directory) {
 
 const importedBindingsByTarget = new Map();
 const namespaceImportedTargets = new Set();
+const exportedNamesByFile = new Map();
+const wildcardExportTargets = new Set();
+for (const directory of ["src/local", "src/shared"]) {
+  const folder = join(root, directory);
+  for (const file of collectExecutableFiles(folder).filter((entry) => entry.endsWith(".mjs")).sort()) {
+    const source = readFileSync(file, "utf8");
+    const exports = new Set();
+    for (const exported of getSemanticExports(source, file)) {
+      exports.add(exported.isDefault ? "default" : exported.name);
+    }
+    exportedNamesByFile.set(file, exports);
+    if (/^\s*export\s+\*\s+from\b/m.test(source)) wildcardExportTargets.add(file);
+  }
+}
+
 for (const directory of ["src", "bin", "scripts", "tests", ".github"]) {
   for (const file of collectExecutableFiles(join(root, directory))) {
     const source = readFileSync(file, "utf8");
@@ -1641,6 +1546,18 @@ for (const directory of ["src", "bin", "scripts", "tests", ".github"]) {
       const resolved = resolve(dirname(file), entry.specifier);
       const target = extname(resolved) ? resolved : `${resolved}.mjs`;
       if (entry.namespaceBinding) namespaceImportedTargets.add(target);
+      const targetExports = exportedNamesByFile.get(target);
+      if (targetExports && !wildcardExportTargets.has(target) && !entry.isTypeOnly) {
+        if (entry.defaultBinding && !targetExports.has("default")) {
+          throw new Error(`missing default export in ${relative(root, target)} imported by ${relative(root, file)}:${entry.line}`);
+        }
+        for (const binding of entry.bindings) {
+          if (binding.isType) continue;
+          if (!targetExports.has(binding.imported)) {
+            throw new Error(`missing named export '${binding.imported}' in ${relative(root, target)} imported by ${relative(root, file)}:${entry.line}`);
+          }
+        }
+      }
       let bindings = importedBindingsByTarget.get(target);
       if (!bindings) {
         bindings = new Set();

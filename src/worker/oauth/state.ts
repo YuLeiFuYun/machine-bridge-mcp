@@ -1,4 +1,4 @@
-import { defaultMcpOAuthResource, isMcpOAuthResource } from "../room/http.ts";
+import { defaultMcpOAuthResource, isMcpOAuthResource } from "../core/http.ts";
 import { legacyPbkdf2Sha256 } from "./legacy-pbkdf2.ts";
 import { normalizeAccountRole, type AccountRole } from "./authority.ts";
 import { OAUTH_CLIENT_REGISTRATION_REVISION, hasOnlyRecordFields, OAUTH_REFRESH_STORE_FIELDS } from "./contracts.ts";
@@ -82,6 +82,12 @@ export interface ConsumedOAuthRefreshToken {
   access_scope?: string;
 }
 
+export interface OAuthRefreshFamilyAuthority {
+  account_id: string;
+  account_version: number;
+  client_id: string;
+}
+
 export interface RevokedOAuthRefreshFamily {
   expires_at: number;
   reason: "replay";
@@ -92,6 +98,7 @@ export interface OAuthRefreshStore {
   tokens: Record<string, OAuthRefreshToken>;
   consumed: Record<string, ConsumedOAuthRefreshToken>;
   revoked_families: Record<string, RevokedOAuthRefreshFamily>;
+  family_authorities?: Record<string, OAuthRefreshFamilyAuthority>;
 }
 
 export interface OAuthFailure {
@@ -168,7 +175,8 @@ export function isCurrentOAuthRefreshStore(value: unknown): value is OAuthRefres
     && store.schema_version === OAUTH_REFRESH_STORE_SCHEMA_VERSION
     && isRecord(store.tokens)
     && isRecord(store.consumed)
-    && isRecord(store.revoked_families);
+    && isRecord(store.revoked_families)
+    && (store.family_authorities === undefined || isRecord(store.family_authorities));
 }
 
 export function normalizeOAuthScope(value: unknown, serverName: string): string | null {

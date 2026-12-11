@@ -1,4 +1,4 @@
-import { isMcpOAuthResource, isMcpResourcePath, matchesMcpOAuthResource, NATIVE_MCP_PATH, type McpResourcePath, HttpError, json, parseRequestBody } from "../room/http.ts";
+import { isMcpOAuthResource, isMcpResourcePath, matchesMcpOAuthResource, NATIVE_MCP_PATH, type McpResourcePath, HttpError, json, parseRequestBody } from "../core/http.ts";
 import type { AuthorizedToken } from "./authority.ts";
 import { consumeDpopProof, verifyDpopProof, type VerifiedDpopProof } from "./dpop.ts";
 import { loadOAuthRefreshStore, consumedRefreshRetrySource, MAX_REFRESH_RETRY_ISSUES, recordConsumedRefreshRetry, recordConsumedRefreshToken, revokeOAuthRefreshFamily } from "./refresh-families.ts";
@@ -169,7 +169,10 @@ export async function exchangeRefreshToken(
           error_description: "concurrent refresh retry limit reached; retry with the newest token response",
         }, 429, { "retry-after": "1" });
       }
-      const revocation = refreshFamilyAuthority(consumed.source, oauthStore, refreshStore.tokens, consumed.family_id);
+      const revocation = refreshFamilyAuthority(
+        consumed.source, oauthStore, refreshStore.tokens, consumed.family_id,
+        refreshStore.family_authorities?.[consumed.family_id],
+      );
       revokeOAuthRefreshFamily(oauthStore, refreshStore, consumed.family_id, consumed.expires_at);
       await options.saveStores(oauthStore, refreshStore, revocation);
       options.onRefreshEvent?.("family_revoked");

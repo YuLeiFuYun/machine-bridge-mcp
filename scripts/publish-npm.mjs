@@ -12,7 +12,7 @@ import { stageAcceptedCandidateTarball } from "./accepted-candidate-tarball.mjs"
 import { readPublishedNpmPrereleaseIfPresent } from "./published-release.mjs";
 import { isTransientNetworkFailure } from "./network-retry.mjs";
 import { releaseCommandFailure, releaseDiagnostic, releaseDiagnosticEvent } from "./release-diagnostic.mjs";
-import { runExecutable } from "../src/local/deploy/shell.mjs";
+import { runExecutable } from "../src/local/process/shell-exec.mjs";
 import { sourceDependencyTreeInstallArguments, sourceDependencyTreeInstallTimeoutMs } from "./lib/verification.mjs";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));

@@ -1,5 +1,5 @@
 import { pruneClientRecordByExpiry, pruneRecordByExpiry, randomToken, sha256Hex, type OAuthCode, type OAuthRefreshStore, type OAuthRefreshToken, type OAuthStore } from "./state.ts";
-import { HttpError, json, workerErrorClass } from "../room/http.ts";
+import { HttpError, json, workerErrorClass } from "../core/http.ts";
 import { writeAuthorityRevocations } from "./authority-revocations.ts";
 import type { AuthorityRevocation } from "../../shared/authority-revocation.mjs";
 import type { OAuthToken, ConsumedOAuthRefreshToken } from "./state.ts";
@@ -156,8 +156,9 @@ export function refreshFamilyAuthority(
   oauthStore: OAuthStore,
   refreshTokens: Record<string, OAuthRefreshToken>,
   familyId: string,
+  fallback?: { account_id?: string; account_version?: number; client_id?: string },
 ): AuthorityRevocation | undefined {
-  let token: OAuthToken | undefined = source;
+  let token: Pick<OAuthToken, "account_id" | "account_version" | "client_id"> | undefined = source;
   if (!token) {
     for (const value of Object.values(refreshTokens)) {
       if (value.family_id === familyId) { token = value; break; }
@@ -167,6 +168,13 @@ export function refreshFamilyAuthority(
     for (const value of Object.values(oauthStore.tokens)) {
       if (value.family_id === familyId) { token = value; break; }
     }
+  }
+  if (!token && fallback?.account_id && Number.isSafeInteger(fallback.account_version) && fallback.client_id) {
+    token = {
+      account_id: fallback.account_id,
+      account_version: fallback.account_version!,
+      client_id: fallback.client_id,
+    };
   }
   return token ? {
     accountId: token.account_id,

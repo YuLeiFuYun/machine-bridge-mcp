@@ -1,6 +1,7 @@
 // @ts-check
 export const MACOS_UI_JXA = String.raw`
 ObjC.import('Foundation');
+ObjC.import('CoreFoundation');
 ObjC.import('AppKit');
 ObjC.import('CoreGraphics');
 ObjC.bindFunction('proc_pidinfo', ['int', ['int', 'int', 'uint64', 'pointer', 'int']]);
@@ -156,14 +157,19 @@ function cgWindowCandidate(info, pid) {
 }
 function cgWindowsForProcess(pid) {
   const raw = $.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly, $.kCGNullWindowID);
-  const count = Math.min(4096, Number($.CFArrayGetCount(raw)) || 0);
-  const candidates = [];
-  for (let index = 0; index < count; index += 1) {
-    const info = ObjC.castRefToObject($.CFArrayGetValueAtIndex(raw, index));
-    const candidate = cgWindowCandidate(info, pid);
-    if (candidate) candidates.push(candidate);
+  if (!raw) return [];
+  try {
+    const count = Math.min(4096, Number($.CFArrayGetCount(raw)) || 0);
+    const candidates = [];
+    for (let index = 0; index < count; index += 1) {
+      const info = ObjC.castRefToObject($.CFArrayGetValueAtIndex(raw, index));
+      const candidate = cgWindowCandidate(info, pid);
+      if (candidate) candidates.push(candidate);
+    }
+    return candidates;
+  } finally {
+    $.CFRelease(raw);
   }
-  return candidates;
 }
 function nearNumber(a, b, tolerance) {
   return typeof a === 'number' && Number.isFinite(a)
@@ -178,6 +184,7 @@ function flatten(root, maxDepth, maxElements, includeValues, includeMenus, inclu
   const output = [];
   const elements = [];
   const stack = [{ element: root, depth: 0, windowBox: null }];
+  let truncated = false;
   while (stack.length && output.length < maxElements) {
     const current = stack.pop();
     const children = childrenOf(current.element);
@@ -188,14 +195,22 @@ function flatten(root, maxDepth, maxElements, includeValues, includeMenus, inclu
       if (includeGeometry) item.window_screen_box = ownerWindowBox;
       elements.push(child);
       output.push(item);
-      if (output.length >= maxElements) break;
       const isMenuTree = typeof item.role === 'string' && item.role.startsWith('AXMenu');
-      if (current.depth + 1 < maxDepth && (includeMenus || !isMenuTree)) {
-        stack.push({ element: child, depth: current.depth + 1, windowBox: ownerWindowBox });
+      const visitChildren = includeMenus || !isMenuTree;
+      if (output.length >= maxElements) {
+        if (i > 0 || stack.length > 0 || (visitChildren && childrenOf(child).length > 0)) truncated = true;
+        break;
+      }
+      if (visitChildren) {
+        if (current.depth + 1 < maxDepth) {
+          stack.push({ element: child, depth: current.depth + 1, windowBox: ownerWindowBox });
+        } else if (childrenOf(child).length > 0) {
+          truncated = true;
+        }
       }
     }
   }
-  return { output, elements, truncated: stack.length > 0 || output.length >= maxElements };
+  return { output, elements, truncated: truncated || stack.length > 0 };
 }
 function matches(item, selector) {
   for (const key of ['role','subrole','name','title','description','identifier']) {

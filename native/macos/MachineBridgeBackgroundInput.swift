@@ -162,7 +162,9 @@ private func pointerTransport(application: NSRunningApplication) -> PointerTrans
 private func postPointerEvent(_ event: CGEvent, symbols: SkyLightSymbols, pid: pid_t, transport: PointerTransport) {
     switch transport {
     case .skyLight:
-        symbols.postToPid(pid, Unmanaged.passUnretained(event).toOpaque())
+        withExtendedLifetime(event) {
+            symbols.postToPid(pid, Unmanaged.passUnretained(event).toOpaque())
+        }
     case .publicCGEvent:
         event.postToPid(pid)
     }
@@ -307,17 +309,19 @@ private func stamp(
     clickGroup: Int64,
     subtype: Int64 = 3
 ) {
-    let pointer = Unmanaged.passUnretained(event).toOpaque()
-    symbols.setIntegerField(pointer, 0, phase)
-    symbols.setIntegerField(pointer, 1, clickState)
-    symbols.setIntegerField(pointer, 3, 0)
-    symbols.setIntegerField(pointer, 7, subtype)
-    symbols.setIntegerField(pointer, 40, Int64(pid))
-    symbols.setIntegerField(pointer, 51, Int64(windowId))
-    symbols.setIntegerField(pointer, 91, Int64(windowId))
-    symbols.setIntegerField(pointer, 92, Int64(windowId))
-    symbols.setIntegerField(pointer, 58, clickGroup)
-    symbols.setWindowLocation(pointer, localX, localY)
+    withExtendedLifetime(event) {
+        let pointer = Unmanaged.passUnretained(event).toOpaque()
+        symbols.setIntegerField(pointer, 0, phase)
+        symbols.setIntegerField(pointer, 1, clickState)
+        symbols.setIntegerField(pointer, 3, 0)
+        symbols.setIntegerField(pointer, 7, subtype)
+        symbols.setIntegerField(pointer, 40, Int64(pid))
+        symbols.setIntegerField(pointer, 51, Int64(windowId))
+        symbols.setIntegerField(pointer, 91, Int64(windowId))
+        symbols.setIntegerField(pointer, 92, Int64(windowId))
+        symbols.setIntegerField(pointer, 58, clickGroup)
+        symbols.setWindowLocation(pointer, localX, localY)
+    }
 }
 
 private func sendMouseEvent(
@@ -369,12 +373,14 @@ private func sendScrollEvent(
         wheel3: 0
     ) else { throw NSError(domain: "MachineBridgeBackgroundInput", code: 6) }
     event.location = CGPoint(x: screenX, y: screenY)
-    let pointer = Unmanaged.passUnretained(event).toOpaque()
-    symbols.setIntegerField(pointer, 40, Int64(pid))
-    symbols.setIntegerField(pointer, 51, Int64(windowId))
-    symbols.setIntegerField(pointer, 91, Int64(windowId))
-    symbols.setIntegerField(pointer, 92, Int64(windowId))
-    symbols.setWindowLocation(pointer, localX, localY)
+    withExtendedLifetime(event) {
+        let pointer = Unmanaged.passUnretained(event).toOpaque()
+        symbols.setIntegerField(pointer, 40, Int64(pid))
+        symbols.setIntegerField(pointer, 51, Int64(windowId))
+        symbols.setIntegerField(pointer, 91, Int64(windowId))
+        symbols.setIntegerField(pointer, 92, Int64(windowId))
+        symbols.setWindowLocation(pointer, localX, localY)
+    }
     postPointerEvent(event, symbols: symbols, pid: pid, transport: transport)
 }
 
@@ -534,6 +540,7 @@ private func frontWindowStillMatches(
         let candidateId = (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value ?? 0
         guard let boundsObject = info[kCGWindowBounds as String] as? NSDictionary,
               let candidateBounds = CGRect(dictionaryRepresentation: boundsObject) else { return false }
+        guard candidateBounds.size.width > 0, candidateBounds.size.height > 0 else { continue }
         return candidateId == windowId
             && near(candidateBounds.origin.x, expected.origin.x)
             && near(candidateBounds.origin.y, expected.origin.y)

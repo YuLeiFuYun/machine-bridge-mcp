@@ -1,3 +1,4 @@
+// @ts-check
 import relayContract from "./relay-contract.json" with { type: "json" };
 
 const CONFIGURABLE_FOREGROUND_TOOLS = new Set([
@@ -26,22 +27,26 @@ export const REMOTE_DURABLE_PROCESS_MAXIMUM_TIMEOUT_SECONDS = Math.floor(
 );
 export const REMOTE_DURABLE_PROCESS_DEFAULT_TIMEOUT_SECONDS = REMOTE_DURABLE_PROCESS_MAXIMUM_TIMEOUT_SECONDS;
 
+/** @param {string} name */
 export function isRemoteDurableProcessTool(name) {
   return REMOTE_DURABLE_PROCESS_TOOLS.has(name);
 }
 
+/** @param {unknown} value @returns {number} */
 export function remoteDurableProcessTimeoutSeconds(value) {
   const parsed = value === undefined ? REMOTE_DURABLE_PROCESS_DEFAULT_TIMEOUT_SECONDS : value;
-  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > REMOTE_DURABLE_PROCESS_MAXIMUM_TIMEOUT_SECONDS) {
+  if (typeof parsed !== "number" || !Number.isSafeInteger(parsed) || parsed < 1 || parsed > REMOTE_DURABLE_PROCESS_MAXIMUM_TIMEOUT_SECONDS) {
     throw new RangeError(`durable process timeout must be an integer from 1 to ${REMOTE_DURABLE_PROCESS_MAXIMUM_TIMEOUT_SECONDS}`);
   }
   return parsed;
 }
 
+/** @param {string} name */
 export function isConfigurableForegroundTool(name) {
   return CONFIGURABLE_FOREGROUND_TOOLS.has(name);
 }
 
+/** @param {string} name @returns {number} */
 export function remoteForegroundDefaultSeconds(name) {
   if (CONFIGURABLE_FOREGROUND_TOOLS.has(name)) {
     return REMOTE_FOREGROUND_DEFAULT_SECONDS_BY_TOOL.get(name) ?? 20;
@@ -49,10 +54,15 @@ export function remoteForegroundDefaultSeconds(name) {
   return Math.min(60, remoteForegroundMaximumSeconds(name));
 }
 
+/** @param {string} _name @returns {number} */
 export function remoteForegroundMaximumSeconds(_name) {
   return REMOTE_FOREGROUND_TIMEOUT_SECONDS;
 }
 
+/**
+ * @param {{ tool: string, value: unknown, remote: boolean, localDefault: number, localMaximum: number }} input
+ * @returns {number}
+ */
 export function effectiveForegroundTimeoutSeconds({
   tool,
   value,

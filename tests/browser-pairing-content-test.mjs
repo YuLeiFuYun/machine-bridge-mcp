@@ -28,6 +28,8 @@ const repair = runPairing(`http://127.0.0.1:45555/pair#broker_port=39393&grant=$
 repair.click();
 assert.deepEqual(repair.onMessage({ type: "machine_bridge_pairing_material" }), { port: 39393, grant },
   "manual repair did not retain the short-lived bootstrap material");
+assert.equal(repair.onMessage({ type: "machine_bridge_pairing_material" }), undefined,
+  "manual repair retained bootstrap material after single-use handoff");
 
 const ordinaryFailure = runPairing(`http://127.0.0.1:45555/pair#broker_port=39393&grant=${grant}`, {
   bootstrapResponse: { ok: false },

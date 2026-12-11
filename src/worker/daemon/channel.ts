@@ -1,8 +1,8 @@
 import { sanitizeDaemonChallengeAttachment } from "./auth.ts";
 import type { DaemonRole } from "./liveness.ts";
 import { sanitizeDaemonRelayDiagnostics, type DaemonRelayDiagnostics } from "./relay-diagnostics.ts";
-import { sanitizeMetadataText } from "../room/http.ts";
-import { sanitizeDaemonPolicy, sanitizeDaemonTools, type DaemonPolicy } from "../room/policy.ts";
+import { sanitizeMetadataText } from "../core/http.ts";
+import { sanitizeDaemonPolicy, sanitizeDaemonTools, type DaemonPolicy } from "../core/policy.ts";
 
 export const DAEMON_CHANNEL_OPEN = 1;
 

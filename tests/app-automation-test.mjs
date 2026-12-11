@@ -770,6 +770,14 @@ try {
   assert(powershell.cmd === "powershell.exe" && powershell.argv.at(-1) === expectedScript, "Windows launcher did not use canonical single-quoted PowerShell literals");
   assert(windowsOpened.resolved_application === "<application-path>", "application launcher leaked its resolved absolute path");
 
+  for (const quote of ["\u2018", "\u2019", "\u201a", "\u201b"]) {
+    assert(powershellSingleQuotedLiteral(`a${quote}b`) === `'a${quote}${quote}b'`,
+      `PowerShell literal did not double Unicode quote U+${quote.charCodeAt(0).toString(16)}`);
+  }
+  await expectReject(() => Promise.resolve().then(() => powershellSingleQuotedLiteral("line1\nWrite-Output pwned")), "NUL or line-break");
+  await expectReject(() => Promise.resolve().then(() => powershellSingleQuotedLiteral("line1\rWrite-Output pwned")), "NUL or line-break");
+  await expectReject(() => linux.openApplication({ application: "--help.desktop" }), "must not begin with '-'");
+
   const routingRuntime = new LocalRuntime({
     workspace: root,
     policy: { profile: "full", origin: "explicit", revision: 3 },

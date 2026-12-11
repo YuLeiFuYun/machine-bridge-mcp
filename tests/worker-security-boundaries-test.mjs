@@ -1,12 +1,12 @@
 import nodeAssert from "node:assert/strict";
-import { verifyDpopProof } from "../src/worker/oauth/dpop.ts";
+import { dpopJtiStorageKey, jwkThumbprint, verifyDpopProof } from "../src/worker/oauth/dpop.ts";
 import { verifyP256Signature } from "../src/worker/oauth/device-session-verifier.ts";
 import { handleDaemonHttpRelay } from "../src/worker/daemon/http-controller.ts";
 import { DaemonRegistry } from "../src/worker/daemon/registry.ts";
-import { WorkerObservability } from "../src/worker/room/observability.ts";
+import { WorkerObservability } from "../src/worker/core/observability.ts";
 import { createDaemonHttpRelayHeaders } from "../src/local/transport/daemon-http-relay-protocol.mjs";
 import { accountAdminAuthorized, handleAccountAdminOperation } from "../src/worker/oauth/account-admin.ts";
-import { discardRequestBody, readBoundedText } from "../src/worker/room/http.ts";
+import { discardRequestBody, readBoundedText } from "../src/worker/core/http.ts";
 import { handleOAuthClientAdminOperation } from "../src/worker/oauth/client-admin.ts";
 import { OAUTH_CLIENT_REGISTRATION_REVISION } from "../src/worker/oauth/contracts.ts";
 import { currentOAuthTokenAuthority, exchangeOAuthToken } from "../src/worker/oauth/oauth-tokens.ts";
@@ -315,6 +315,7 @@ async function testTokenRotationAndReplay() {
     assert(stagedError?.name === expectedName, `authorization-code diagnostics lost ${expectedName}`);
   }
   const dpopKeys = await createDpopFixture();
+  const dpopJtiKey = await dpopJtiStorageKey(await jwkThumbprint(dpopKeys.publicJwk));
   const dpopIssuedAt = Math.floor(Date.now() / 1000);
   const invalidDpopProof = await createDpopProof({
     ...dpopKeys, method: "POST", url: `${BASE}/oauth/token`, issuedAt: dpopIssuedAt,
@@ -325,7 +326,7 @@ async function testTokenRotationAndReplay() {
     redirect_uri: REDIRECT, code_verifier: verifier, resource: `${BASE}/mcp`,
   }, { DPoP: invalidDpopProof }), BASE, options);
   assert(invalidDpopGrant.status === 400, "invalid DPoP grant was not rejected");
-  assert(await storage.get("dpop-proof-jtis") === undefined, "invalid OAuth credentials consumed global DPoP replay capacity");
+  assert(await storage.get(dpopJtiKey) === undefined, "invalid OAuth credentials consumed DPoP replay capacity");
 
   const dpopCode = `mcp_code_${"d".repeat(43)}`;
   store.codes[dpopCode] = { ...store.codes[code] };
@@ -339,7 +340,7 @@ async function testTokenRotationAndReplay() {
   }, { DPoP: validDpopProof }), BASE, options);
   const dpopPair = await dpopExchange.json();
   assert(dpopExchange.status === 200 && dpopPair.token_type === "DPoP", "valid DPoP authorization-code exchange failed");
-  assert(await storage.get("dpop-proof-jtis"), "successful DPoP grant did not consume a replay marker");
+  assert(await storage.get(dpopJtiKey), "successful DPoP grant did not consume a replay marker");
   const dpopRefreshProof = await createDpopProof({
     ...dpopKeys, method: "POST", url: `${BASE}/oauth/token`, issuedAt: dpopIssuedAt,
     jti: "valid-refresh-proof-1234567",
@@ -756,6 +757,38 @@ async function testAuthorityRevocationCapacityBudget() {
   await expectReject(() => authorityRevocations(storage), "authority revocation state is invalid");
   await storage.put("authority-revocations", { schema_version: 1, records: [...records, records[0]] });
   await expectReject(() => authorityRevocations(storage), "authority revocation state is invalid");
+
+  // Collapsing the most populous multi-record (account_id, account_version) frees capacity for an unrelated account.
+  const sharedAccount = `acct_${"s".repeat(43)}`;
+  const sharedClient = `mcp_client_${"q".repeat(43)}`;
+  const distinctTail = records.slice(20);
+  const floodRecords = Array.from({ length: 20 }, (_, i) => ({
+    id: `revoke_${"q".repeat(37)}${String(i).padStart(6, "0")}`,
+    account_id: sharedAccount,
+    account_version: 2,
+    client_id: sharedClient,
+    family_id: `mcp_family_${"q".repeat(37)}${String(i).padStart(6, "0")}`,
+    queued_at: 100 + i,
+  }));
+  const sharedFloodStorage = new MemoryStorage({
+    "authority-revocations": { schema_version: 1, records: [...floodRecords, ...distinctTail] },
+  });
+  const newcomer = `acct_${"n".repeat(43)}`;
+  await putWithAuthorityRevocation(sharedFloodStorage, { "state:k": "v" }, {
+    accountId: newcomer, accountVersion: 3, clientId: `mcp_client_${"n".repeat(43)}`, familyId: `mcp_family_${"n".repeat(43)}`,
+  }, 500);
+  const postCollapse = await authorityRevocations(sharedFloodStorage);
+  assert(postCollapse.length === 1_006, `expected 1006 records after collapsing multi-record group, got ${postCollapse.length}`);
+  assert(postCollapse.some((r) => r.account_id === sharedAccount && r.account_version === 2 && !r.family_id),
+    "populous multi-record account was not collapsed into a whole-version revocation");
+  assert(postCollapse.some((r) => r.account_id === newcomer && r.account_version === 3),
+    "unrelated account revocation was lost during capacity collapse");
+
+  // 1,024 distinct whole-version accounts still fail closed when a 1,025th distinct account arrives.
+  const fullDistinctStorage = new MemoryStorage({ "authority-revocations": queue });
+  await expectReject(() => putWithAuthorityRevocation(fullDistinctStorage, { "state:k": "v" }, {
+    accountId: newcomer, accountVersion: 1,
+  }, 500), "authority revocation queue is full");
 }
 
 class MemoryStorage {

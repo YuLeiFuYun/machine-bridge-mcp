@@ -1,10 +1,10 @@
 import relayContract from "../../shared/relay-contract.json" with { type: "json" };
-import { WorkerToolError } from "../room/errors.ts";
+import { WorkerToolError } from "../core/errors.ts";
 import { readyDaemonChannels, type DaemonChannel, type ReadyDaemonRegistry } from "./channel.ts";
-import { assertWorkerPendingCallAdmission, type PendingCapacitySnapshot, MAX_PENDING_READ_JOB_CALLS_PER_ACCOUNT, pendingReadJobCallsForAccount } from "../room/pending-calls.ts";
+import { assertWorkerPendingCallAdmission, type PendingCapacitySnapshot, MAX_PENDING_READ_JOB_CALLS_PER_ACCOUNT, pendingReadJobCallsForAccount } from "./pending-calls.ts";
 import { recordMatchesAuthorityRevocation, type AuthorityRevocation } from "../../shared/authority-revocation.mjs";
-import type { PendingCallRecord } from "../room/pending-calls.ts";
-import type { DaemonToolTimeoutBudget } from "../room/tool-timeout.ts";
+import type { PendingCallRecord } from "./pending-calls.ts";
+import type { DaemonToolTimeoutBudget } from "../core/tool-timeout.ts";
 
 type WaitOptions = Readonly<{
   graceMs?: number; signal?: AbortSignal; tool?: string; pending?: PendingCapacitySnapshot;

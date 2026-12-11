@@ -3,7 +3,7 @@ import serverMetadata from "../../shared/server-metadata.json" with { type: "jso
 import { compileToolArgumentValidators } from "../../shared/tool-argument-validation.mjs";
 import { tagToolSchemaGeneration } from "../../shared/mcp-protocol.mjs";
 import { toolParameterHeaderNames } from "./http-contract.ts";
-import { isConfigurableForegroundTool, isRemoteDurableProcessTool, REMOTE_DURABLE_PROCESS_DEFAULT_TIMEOUT_SECONDS, REMOTE_DURABLE_PROCESS_MAXIMUM_TIMEOUT_SECONDS, remoteForegroundDefaultSeconds, remoteForegroundMaximumSeconds } from "../room/tool-timeout.ts";
+import { isConfigurableForegroundTool, isRemoteDurableProcessTool, REMOTE_DURABLE_PROCESS_DEFAULT_TIMEOUT_SECONDS, REMOTE_DURABLE_PROCESS_MAXIMUM_TIMEOUT_SECONDS, remoteForegroundDefaultSeconds, remoteForegroundMaximumSeconds } from "../core/tool-timeout.ts";
 import relayContract from "../../shared/relay-contract.json" with { type: "json" };
 import { attachManagedJobMonitorMetadata, managedJobMonitorClaimToolDefinition, managedJobMonitorReadToolDefinition, managedJobMonitorRenderToolDefinition } from "./job-monitor.ts";
 

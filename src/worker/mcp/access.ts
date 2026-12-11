@@ -1,5 +1,5 @@
 import type { AuthorizedToken } from "../oauth/authority.ts";
-import { NATIVE_MCP_PATH, PROTECTED_RESOURCE_METADATA_PREFIX, type McpResourcePath, discardRequestBody, oauthAccessToken } from "../room/http.ts";
+import { NATIVE_MCP_PATH, PROTECTED_RESOURCE_METADATA_PREFIX, type McpResourcePath, discardRequestBody, oauthAccessToken } from "../core/http.ts";
 import type { OAuthController } from "../oauth/controller.ts";
 import { consumeDpopProof, verifyDpopProof } from "../oauth/dpop.ts";
 

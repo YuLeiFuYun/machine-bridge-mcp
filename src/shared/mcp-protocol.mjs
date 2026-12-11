@@ -1,3 +1,4 @@
+// @ts-check
 export const MCP_PROTOCOL_VERSION = "2026-07-28";
 export const MCP_PROTOCOL_VERSIONS = Object.freeze([MCP_PROTOCOL_VERSION]);
 export const MCP_HEADER_MISMATCH = -32020;
@@ -20,6 +21,7 @@ const MAX_RESOURCE_SUBSCRIPTIONS = 128;
 const MAX_RESOURCE_SUBSCRIPTION_URI_LENGTH = 4096;
 
 export class McpProtocolError extends Error {
+  /** @param {number} code @param {string} message @param {unknown} [data] */
   constructor(code, message, data) {
     super(message);
     this.name = "McpProtocolError";
@@ -28,19 +30,25 @@ export class McpProtocolError extends Error {
   }
 }
 
+/** @param {unknown} value @returns {Record<string, unknown>} */
 export function asMcpObject(value) {
-  return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? /** @type {Record<string, unknown>} */ (value)
+    : {};
 }
 
+/** @param {unknown} value */
 function requestMeta(value) {
   return asMcpObject(asMcpObject(value).params)._meta;
 }
 
+/** @param {unknown} value @returns {string} */
 export function requestProtocolVersion(value) {
   const version = asMcpObject(requestMeta(value))[PROTOCOL_VERSION_KEY];
   return typeof version === "string" ? version : "";
 }
 
+/** @param {unknown} value @param {readonly string[]} [supportedVersions] */
 export function validateRequestMetadata(value, supportedVersions = MCP_PROTOCOL_VERSIONS) {
   const params = asMcpObject(asMcpObject(value).params);
   const meta = asMcpObject(params._meta);
@@ -70,7 +78,7 @@ export function validateRequestMetadata(value, supportedVersions = MCP_PROTOCOL_
     throw new McpProtocolError(-32602, "Invalid request metadata: progressToken");
   }
   const logLevel = meta["io.modelcontextprotocol/logLevel"];
-  if (logLevel !== undefined && !LOG_LEVELS.has(logLevel)) {
+  if (logLevel !== undefined && (typeof logLevel !== "string" || !LOG_LEVELS.has(logLevel))) {
     throw new McpProtocolError(-32602, "Invalid request metadata: io.modelcontextprotocol/logLevel");
   }
   return {
@@ -82,7 +90,9 @@ export function validateRequestMetadata(value, supportedVersions = MCP_PROTOCOL_
   };
 }
 
+/** @param {{ name: unknown, version: unknown, title?: unknown, description?: unknown }} input @returns {Record<string, string>} */
 export function serverImplementation({ name, version, title, description }) {
+  /** @type {Record<string, string>} */
   const implementation = { name: String(name), version: String(version) };
   if (title) implementation.title = String(title);
   if (description) implementation.description = String(description);
@@ -105,16 +115,19 @@ export function tagToolSchemaGeneration(tool, generation) {
   return { ...tool, description: `${description} ${suffix}` };
 }
 
+/** @param {Record<string, unknown>} [fields] @param {Record<string, unknown>} [serverInfo] @returns {Record<string, unknown>} */
 export function completeResult(fields = {}, serverInfo) {
   return result(MCP_RESULT_COMPLETE, fields, serverInfo);
 }
 
+/** @param {Record<string, unknown>} [fields] @param {Record<string, unknown>} [serverInfo] @returns {Record<string, unknown>} */
 export function taskCreatedResult(fields = {}, serverInfo) {
   const output = completeResult(fields, serverInfo);
   output.resultType = "task";
   return output;
 }
 
+/** @param {Record<string, unknown>} fields @param {{ ttlMs: unknown, cacheScope: unknown, serverInfo?: Record<string, unknown> }} options */
 export function cacheableResult(fields, { ttlMs, cacheScope, serverInfo }) {
   const normalizedTtl = Number(ttlMs);
   if (!Number.isFinite(normalizedTtl) || normalizedTtl < 0) throw new Error("ttlMs must be a non-negative number");
@@ -122,7 +135,9 @@ export function cacheableResult(fields, { ttlMs, cacheScope, serverInfo }) {
   return completeResult({ ...fields, ttlMs: normalizedTtl, cacheScope }, serverInfo);
 }
 
+/** @param {{ supportedVersions: Iterable<string>, capabilities: Record<string, unknown>, instructions?: unknown, ttlMs?: number, serverInfo?: Record<string, unknown> }} input */
 export function discoverResult({ supportedVersions, capabilities, instructions, ttlMs = 0, serverInfo }) {
+  /** @type {Record<string, unknown>} */
   const fields = {
     supportedVersions: [...supportedVersions],
     capabilities: structuredClone(capabilities),
@@ -131,6 +146,7 @@ export function discoverResult({ supportedVersions, capabilities, instructions, 
   return cacheableResult(fields, { ttlMs, cacheScope: "public", serverInfo });
 }
 
+/** @param {unknown} value */
 export function validateSubscriptionRequest(value) {
   const notifications = asMcpObject(asMcpObject(value).params).notifications;
   if (!isPlainObject(notifications)) {
@@ -148,7 +164,7 @@ export function validateSubscriptionRequest(value) {
       toolsListChanged: notifications.toolsListChanged === true,
       promptsListChanged: notifications.promptsListChanged === true,
       resourcesListChanged: notifications.resourcesListChanged === true,
-      resourceSubscriptions: Object.freeze([]),
+      resourceSubscriptions: Object.freeze(/** @type {string[]} */ ([])),
     });
   }
   if (!Array.isArray(resources) || resources.length > MAX_RESOURCE_SUBSCRIPTIONS
@@ -159,10 +175,11 @@ export function validateSubscriptionRequest(value) {
     toolsListChanged: notifications.toolsListChanged === true,
     promptsListChanged: notifications.promptsListChanged === true,
     resourcesListChanged: notifications.resourcesListChanged === true,
-    resourceSubscriptions: Object.freeze([...resources]),
+    resourceSubscriptions: Object.freeze(/** @type {string[]} */ ([...resources])),
   });
 }
 
+/** @param {string | number} requestId @param {Record<string, unknown>} [notifications] */
 export function subscriptionAcknowledgement(requestId, notifications = {}) {
   return {
     jsonrpc: "2.0",
@@ -174,10 +191,12 @@ export function subscriptionAcknowledgement(requestId, notifications = {}) {
   };
 }
 
+/** @param {string | number} requestId */
 export function emptySubscriptionAcknowledgement(requestId) {
   return subscriptionAcknowledgement(requestId);
 }
 
+/** @param {string | number} requestId */
 export function toolsListChangedNotification(requestId) {
   return {
     jsonrpc: "2.0",
@@ -186,6 +205,7 @@ export function toolsListChangedNotification(requestId) {
   };
 }
 
+/** @param {string | number} requestId @param {Record<string, unknown>} [serverInfo] */
 export function subscriptionCompleteResult(requestId, serverInfo) {
   const output = completeResult({}, serverInfo);
   output._meta = { ...asMcpObject(output._meta), [SUBSCRIPTION_ID_KEY]: requestId };
@@ -195,7 +215,9 @@ export function subscriptionCompleteResult(requestId, serverInfo) {
 // `notifications/progress` is the only in-flight signal a client can use to distinguish a slow
 // tool from a stalled one. `progress` must strictly increase for a given token, so callers pass
 // elapsed milliseconds rather than a step counter that could repeat.
+/** @param {{ progressToken: string | number, progress: number, total?: number, message?: string }} input */
 export function progressNotification({ progressToken, progress, total, message }) {
+  /** @type {{ progressToken: string | number, progress: number, total?: number, message?: string }} */
   const params = { progressToken, progress: Math.max(0, Number(progress) || 0) };
   if (total !== undefined) params.total = total;
   if (message) params.message = String(message);
@@ -204,6 +226,7 @@ export function progressNotification({ progressToken, progress, total, message }
 
 // A valid tools/call with invalid tool-specific arguments is actionable tool
 // feedback. Keep transport/request-shape errors on the JSON-RPC error channel.
+/** @param {unknown} issues */
 export function toolArgumentValidationError(issues) {
   return {
     error: {
@@ -215,22 +238,28 @@ export function toolArgumentValidationError(issues) {
   };
 }
 
+/** @param {Record<string, unknown> | undefined} serverInfo */
 function serverInfoMeta(serverInfo) {
   return serverInfo ? { [SERVER_INFO_KEY]: structuredClone(serverInfo) } : undefined;
 }
 
+/** @param {string} resultType @param {Record<string, unknown>} fields @param {Record<string, unknown> | undefined} serverInfo @returns {Record<string, unknown>} */
 function result(resultType, fields, serverInfo) {
+  /** @type {Record<string, unknown>} */
   const output = { ...structuredClone(fields), resultType };
   const meta = serverInfoMeta(serverInfo);
   if (meta) output._meta = { ...asMcpObject(output._meta), ...meta };
   return output;
 }
 
+/** @param {unknown} value @param {string} [label] */
 export function assertBoundedMcpJsonStructure(value, label = "MCP value") {
+  /** @type {Array<{ value: unknown, depth: number }>} */
   const stack = [{ value, depth: 0 }];
   let nodes = 0;
   while (stack.length > 0) {
     const current = stack.pop();
+    if (!current) break;
     nodes += 1;
     if (nodes > MAX_MCP_JSON_NODES || current.depth > MAX_MCP_JSON_DEPTH) {
       throw new McpProtocolError(-32602, `${label} exceeds bounded structural limits`);
@@ -256,6 +285,7 @@ export function assertBoundedMcpJsonStructure(value, label = "MCP value") {
   }
 }
 
+/** @param {Record<string, unknown>} meta */
 function validateMetaKeys(meta) {
   for (const key in meta) {
     if (!Object.hasOwn(meta, key)) continue;
@@ -265,6 +295,7 @@ function validateMetaKeys(meta) {
   }
 }
 
+/** @param {Record<string, unknown>} value */
 function validateClientCapabilities(value) {
   validateCapabilityObject(value, "roots");
   validateCapabilityMap(value, "experimental");
@@ -282,41 +313,49 @@ function validateClientCapabilities(value) {
   }
 }
 
+/** @param {Record<string, unknown>} value @param {string} key */
 function validateCapabilityObject(value, key) {
   if (value[key] !== undefined && !isPlainObject(value[key])) {
     throw new McpProtocolError(-32602, `Invalid client capability: ${key}`);
   }
 }
 
+/** @param {Record<string, unknown>} value @param {string} key */
 function validateCapabilityMap(value, key) {
   validateCapabilityObject(value, key);
-  if (value[key] === undefined) return;
-  for (const name in value[key]) {
-    if (!Object.hasOwn(value[key], name)) continue;
-    if (name.length > MAX_MCP_JSON_KEY_LENGTH || !isPlainObject(value[key][name])) {
+  const nested = value[key];
+  if (!isPlainObject(nested)) return;
+  for (const name in nested) {
+    if (!Object.hasOwn(nested, name)) continue;
+    if (name.length > MAX_MCP_JSON_KEY_LENGTH || !isPlainObject(nested[name])) {
       throw new McpProtocolError(-32602, `Invalid client capability: ${key}`);
     }
   }
 }
 
+/** @param {Record<string, unknown>} value @param {string} key @param {readonly string[]} fields */
 function validateCapabilityFields(value, key, fields) {
   validateCapabilityObject(value, key);
-  if (value[key] === undefined) return;
+  const nested = value[key];
+  if (!isPlainObject(nested)) return;
   for (const field of fields) {
-    if (value[key][field] !== undefined && !isPlainObject(value[key][field])) {
+    if (nested[field] !== undefined && !isPlainObject(nested[field])) {
       throw new McpProtocolError(-32602, `Invalid client capability: ${key}.${field}`);
     }
   }
 }
 
+/** @param {string} value */
 function boundedProtocolVersion(value) {
   return value.length <= 128 ? value : "<invalid-length>";
 }
 
+/** @param {unknown} value */
 function isProgressToken(value) {
   return typeof value === "string" || (typeof value === "number" && Number.isFinite(value));
 }
 
+/** @param {unknown} value */
 function isImplementation(value) {
   if (!isPlainObject(value) || typeof value.name !== "string" || typeof value.version !== "string") return false;
   for (const field of ["title", "description"]) {
@@ -327,6 +366,7 @@ function isImplementation(value) {
   return true;
 }
 
+/** @param {unknown} value */
 function isIcon(value) {
   if (!isPlainObject(value) || !isAbsoluteUri(value.src)) return false;
   if (value.mimeType !== undefined && typeof value.mimeType !== "string") return false;
@@ -334,6 +374,7 @@ function isIcon(value) {
   return value.theme === undefined || value.theme === "light" || value.theme === "dark";
 }
 
+/** @param {unknown} value */
 function isAbsoluteUri(value) {
   if (typeof value !== "string" || !value) return false;
   try {
@@ -343,6 +384,7 @@ function isAbsoluteUri(value) {
   }
 }
 
+/** @param {unknown} value @returns {value is Record<string, unknown>} */
 function isPlainObject(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const prototype = Object.getPrototypeOf(value);

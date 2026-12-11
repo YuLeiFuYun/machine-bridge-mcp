@@ -170,7 +170,9 @@ export class DaemonHttpRelayConnection {
 
   interrupt() {
     if (this.closed) return false;
-    this.inFlight?.abort?.("daemon HTTP relay interrupted");
+    const stale = this.inFlight;
+    this.inFlight = null;
+    stale?.abort?.("daemon HTTP relay interrupted");
     this.resetSession(true);
     this.schedulePoll(0);
     return true;
@@ -277,6 +279,8 @@ export class DaemonHttpRelayConnection {
     }
     if (body.phase === "ready" && this.localReady && !this.ready) {
       this.ready = true;
+      this.takeoverWebSocket = false;
+      this.takeoverWebSocketConnectionId = "";
       this.lastReadyWallAt = this.lastSuccessWallAt;
       try { this.onReady({ reconnected: true, sessionId: this.activeSessionId, transport: "https" }); }
       catch { /* Readiness notification is advisory; the authenticated transport state is already committed. */ }

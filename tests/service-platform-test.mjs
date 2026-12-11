@@ -82,9 +82,9 @@ const quotedSystemdDefinition = systemdUnit({
   node: "/usr/bin/node", daemonArgs: ["/tmp/machine-mcp.mjs", "start"], pathEnv: "/usr/bin:/bin",
   stdout: "/tmp/daemon out/%value", stderr: "/tmp/daemon err/%value",
 });
-assert(quotedSystemdDefinition.match(/StandardOutput=append:"\/tmp\/daemon out\/%%value"/)
-  && quotedSystemdDefinition.match(/StandardError=append:"\/tmp\/daemon err\/%%value"/),
-  "systemd log paths are not quoted or percent-escaped");
+assert(quotedSystemdDefinition.match(/StandardOutput=append:\/tmp\/daemon out\/%%value/)
+  && quotedSystemdDefinition.match(/StandardError=append:\/tmp\/daemon err\/%%value/),
+  "systemd log paths are not percent-escaped or unquoted");
 
 if (process.platform === "win32") windowsLauncherLiveTest();
 await serviceRestartabilityPreflightTest();

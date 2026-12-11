@@ -47,6 +47,7 @@ export function runtimeRelayConnectionOptions(runtime, input) {
     },
     onDisconnect: (event) => runtime.handleRelayDisconnect(event),
     onReady: (event) => runtime.handleRelayReady(event),
+    onTransportHandover: (event) => runtime.handleRelayReady(event),
   };
 }
 

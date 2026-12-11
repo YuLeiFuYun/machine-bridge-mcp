@@ -1,5 +1,6 @@
 // @ts-check
 import { BridgeError, errorCode } from "../core/errors.mjs";
+import { requireIntegerInRange } from "../../shared/numbers.mjs";
 import { performance } from "node:perf_hooks";
 
 const BROWSER_ACTIONS = new Set([
@@ -159,7 +160,9 @@ export function validateApplicationActionArgs(action, args) {
   if (action === "scroll") {
     const deltaX = browserScrollDelta(args.delta_x, "delta_x");
     const deltaY = browserScrollDelta(args.delta_y, "delta_y");
-    if (deltaX === 0 && deltaY === 0) throw new BridgeError("invalid_request", "application scroll requires a non-zero delta_x or delta_y");
+    if (Math.round(deltaX) === 0 && Math.round(deltaY) === 0) {
+      throw new BridgeError("invalid_request", "application scroll requires a non-zero integer-rounded delta_x or delta_y");
+    }
   } else if (args.delta_x !== undefined || args.delta_y !== undefined) {
     throw new BridgeError("invalid_request", "delta_x and delta_y are only valid for scroll");
   }
@@ -264,9 +267,7 @@ export function optionalPositiveInt(value, label) {
 
 /** @param {unknown} value @param {number} fallback @param {number} min @param {number} max */
 export function clampInt(value, fallback, min, max) {
-  if (value === undefined) return fallback;
-  if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max) throw new BridgeError("invalid_request", `expected an integer from ${min} to ${max}`);
-  return value;
+  return requireIntegerInRange(value, fallback, min, max, (message) => new BridgeError("invalid_request", message));
 }
 
 /** @param {unknown} value @param {string} label @param {number} maxLength */

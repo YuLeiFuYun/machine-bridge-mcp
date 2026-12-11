@@ -8,7 +8,7 @@ import {
 } from "../src/local/automation/browser-extension-protocol.mjs";
 import { allToolNames, normalizePolicy, toolsForPolicy } from "../src/local/core/policy.mjs";
 import { MAX_COMMAND_BYTES, validateArgv } from "../src/local/process/execution.mjs";
-import { runExecutable } from "../src/local/deploy/shell.mjs";
+import { runExecutable } from "../src/local/process/shell-exec.mjs";
 import { resolveManagedJobDirectory, resolveManagedJobRootIfPresent } from "../src/local/jobs/directory.mjs";
 
 fc.assert(fc.property(

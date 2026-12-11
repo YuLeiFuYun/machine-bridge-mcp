@@ -1,4 +1,5 @@
 import { BridgeError } from "../core/errors.mjs";
+import { requireIntegerInRange } from "../../shared/numbers.mjs";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -182,9 +183,7 @@ export function optionalInteger(value, label, min, max) {
 }
 
 export function clampInt(value, fallback, min, max) {
-  if (value === undefined) return fallback;
-  if (!Number.isSafeInteger(value) || value < min || value > max) throw new Error(`expected an integer from ${min} to ${max}`);
-  return value;
+  return requireIntegerInRange(value, fallback, min, max);
 }
 const MAX_FIELD_VALUE_CHARS = 128 * 1024;
 

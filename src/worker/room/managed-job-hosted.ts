@@ -1,10 +1,10 @@
 import type { AuthorizedToken } from "../oauth/authority.ts";
-import { WorkerToolError } from "./errors.ts";
-import { isRemoteDurableProcessTool } from "./tool-timeout.ts";
-import { issueManagedJobCapability, verifyManagedJobCapability, managedJobReadArgumentsWithinExecutionBudget, managedJobReadExecutionBudgetHasHeadroom } from "./managed-job-contract.ts";
+import { WorkerToolError } from "../core/errors.ts";
+import { isRemoteDurableProcessTool } from "../core/tool-timeout.ts";
+import { issueManagedJobCapability, verifyManagedJobCapability, managedJobReadArgumentsWithinExecutionBudget, managedJobReadExecutionBudgetHasHeadroom } from "../mcp/managed-job-contract.ts";
 import { projectManagedJobMonitorHandoff, supportsManagedJobMonitor, JOB_MONITOR_RENDER_TOOL, issueManagedJobMonitorIfAvailable, type ManagedJobMonitorClaimStore, type ManagedJobMonitorCoordinationFailureObserver } from "../mcp/job-monitor.ts";
 
-const JOB_ID = /^job_[A-Za-z0-9_-]{24,}$/;
+const JOB_ID = /^job_[A-Za-z0-9_-]{24,128}$/;
 
 const ISSUANCE_TOOLS = new Set(["stage_job", "start_job"]);
 

@@ -1186,6 +1186,7 @@ await testFallbackOutageAttributionHistory();
 testFallbackDiagnosticProjectionContract();
 await testWebSocketHandshakeUsesResilientFallbackDiagnostics();
 await testPrimaryFallbackHandoverStress();
+await testPhase5ResilienceFixes();
 console.log("relay HTTP fallback reliability test ok");
 
 async function testSignedHttpEnvelopeBudget() {
@@ -1229,5 +1230,92 @@ async function testSignedHttpEnvelopeBudget() {
     await connection.poll();
     assert.deepEqual(receivedSequences, [1, 2], "bounded poll lost or replayed the deferred result");
     assert.equal(connection.outbound.messages.length, 0);
+  } finally { connection.stop(); }
+}
+
+async function testPhase5ResilienceFixes() {
+  // 1. Degraded zero-delay fallback timer must be superseded when disconnect supplies takeoverConnectionId.
+  const scheduler = new ManualScheduler();
+  const ready = [];
+  const handovers = [];
+  FakeWebSocketRelay.instances.length = 0;
+  FakeHttpRelay.instances.length = 0;
+  const relay = new ResilientRelayConnection({
+    scheduler, fallbackDelayMs: 1500,
+    WebSocketRelayClass: FakeWebSocketRelay,
+    HttpRelayClass: FakeHttpRelay,
+    websocket: {}, http: {},
+    onReady: (event) => ready.push(event.transport),
+    onTransportHandover: (event) => handovers.push(event),
+  });
+  const started = relay.start();
+  const ws = FakeWebSocketRelay.instances[0];
+  const http = FakeHttpRelay.instances[0];
+  ws.emitReady();
+  await started;
+  ws.emitDegraded();
+  ws.emitDisconnect();
+  scheduler.advance(0);
+  assert.equal(http.startOptions?.takeoverWebSocket, true,
+    "degraded zero-delay fallback dropped takeover_websocket on synchronous disconnect");
+  assert.equal(http.startOptions?.takeoverWebSocketConnectionId, `connection_${"a".repeat(43)}`);
+
+  // 2. HTTPS->WS reclaim fires onTransportHandover without duplicating global onReady.
+  http.emitReady();
+  ws.emitReady();
+  assert.deepEqual(ready, ["websocket", "https"]);
+  assert.equal(handovers.length, 1);
+  assert.equal(handovers[0].transport, "websocket");
+  assert.equal(handovers[0].previousTransport, "https");
+  relay.stop();
+
+  // 3. Interrupt during in-flight poll reschedules immediately with 0 failures; ready clears takeover fields.
+  const root = createDeviceIdentity();
+  const identity = createDeviceSessionIdentity(root, ORIGIN, SERVER, VERSION, NOW);
+  const httpScheduler = new ManualScheduler();
+  const sentEnvelopes = [];
+  let releaseFirstPoll;
+  const activationToken = "activate_" + "c".repeat(43);
+  const connection = new DaemonHttpRelayConnection({
+    workerUrl: ORIGIN, deviceIdentity: identity, expectedServer: SERVER, expectedVersion: VERSION,
+    instanceId: "instance_interrupt_clear_1234567", scheduler: httpScheduler,
+    now: () => httpScheduler.now, wallNow: () => NOW + httpScheduler.now,
+    minimumRequestIntervalMs: 1, pollIntervalMs: 1000,
+    postRequest: async ({ body, signal }) => {
+      const parsed = JSON.parse(body);
+      sentEnvelopes.push(parsed);
+      if (sentEnvelopes.length === 1) {
+        return new Promise((_resolve, reject) => {
+          releaseFirstPoll = () => reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+          signal.addEventListener("abort", releaseFirstPoll, { once: true });
+        });
+      }
+      if (sentEnvelopes.length === 2) {
+        return response({ protocol: 1, phase: "probing", activation_token: activationToken, ack_daemon_seq: 0,
+          messages: [{ seq: 1, payload: { type: "ready_ack", server: SERVER, version: VERSION } }] });
+      }
+      return response({ protocol: 1, phase: "ready", activation_token: activationToken, ack_daemon_seq: parsed.messages.at(-1)?.seq ?? 0, messages: [] });
+    },
+    onMessage: (raw) => {
+      const msg = JSON.parse(raw);
+      if (msg.type === "ready_ack") connection.confirmReady(msg);
+    },
+  });
+  try {
+    connection.start({ takeoverWebSocket: true, takeoverWebSocketConnectionId: `connection_${"a".repeat(43)}` });
+    await runNext(httpScheduler);
+    assert.equal(sentEnvelopes.length, 1);
+    assert.equal(connection.interrupt(), true);
+    assert.equal(connection.inFlight, null);
+    await flushAsync();
+    assert.equal(connection.consecutiveFailures, 0, "interrupt counted aborted poll as transport failure");
+    await runNext(httpScheduler);
+    await runNext(httpScheduler);
+    assert.equal(connection.ready, true);
+    await runNext(httpScheduler);
+    assert.equal(sentEnvelopes.at(-1)?.takeover_websocket, undefined,
+      "ready HTTP relay continued sending stale takeover_websocket field");
+    assert.equal(sentEnvelopes.at(-1)?.takeover_websocket_connection_id, undefined,
+      "ready HTTP relay continued sending stale takeover_websocket_connection_id");
   } finally { connection.stop(); }
 }

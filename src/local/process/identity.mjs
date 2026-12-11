@@ -189,8 +189,8 @@ export function inspectProcessInstance(owner, options = {}) {
   if (lockStartedAt > now + START_TIME_TOLERANCE_MS) return { current: false, alive: true, reclaimable: false, reason: "future_lock_timestamp", pid };
 
   const observedStart = (options.getProcessStartTime || processStartTimeMs)(pid);
-  const recordedStart = owner?.processStartedAt === undefined ? null : exactOwnerTime(owner.processStartedAt);
-  if (owner?.processStartedAt !== undefined && !recordedStart) {
+  const recordedStart = owner?.processStartedAt == null ? null : exactOwnerTime(owner.processStartedAt);
+  if (owner?.processStartedAt != null && !recordedStart) {
     return { current: false, alive: true, reclaimable: false, reason: "invalid_process_timestamp", pid };
   }
   if (Number.isFinite(observedStart) && observedStart > 0) {

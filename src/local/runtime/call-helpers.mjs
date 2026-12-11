@@ -7,7 +7,7 @@ import { ACTIVE_JOB_STATES } from "../jobs/terminal-base.mjs";
 import { stat } from "node:fs/promises";
 import { basename } from "node:path";
 import { validateArgv, validateShellCommand, durableProcessExecutionTimeoutSeconds, durableRegisteredCommandTimeoutSeconds } from "../process/execution.mjs";
-import { workspaceShellCommand } from "../deploy/shell.mjs";
+import { workspaceShellCommand } from "../process/shell-exec.mjs";
 
 const ACCOUNT_ID = /^acct_[A-Za-z0-9_-]{20,96}$/;
 

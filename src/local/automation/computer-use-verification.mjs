@@ -375,7 +375,13 @@ export function combineBrowserPostChecks(probe, diff, expectation, before, after
     const observed = diff?.screenshot_changed;
     const ok = typeof observed === "boolean" && observed === expectation.visual_change;
     matched = matched && ok;
-    checks.push({ condition: "visual_change", matched: ok, observed: typeof observed === "boolean" ? observed : null, evidence_source: "screenshot" });
+    checks.push({
+      condition: "visual_change",
+      matched: ok,
+      observed: typeof observed === "boolean" ? observed : null,
+      evidence_source: "screenshot",
+      ...(typeof observed === "boolean" ? {} : { inconclusive: true, reason: "post_screenshot_unavailable" }),
+    });
   }
   if (expectation.target_state) {
     for (const check of browserPostTargetStateChecks(before, after, target, expectation.target_state, sameTargetIdentity)) {
@@ -512,7 +518,12 @@ export function verifyApplicationExpectation({ after, target, expectation, diff,
   });
   if (expectation.visual_change !== undefined) {
     const observed = diff?.screenshot_changed;
-    checks.push({ condition: "visual_change", matched: typeof observed === "boolean" && observed === expectation.visual_change, observed: typeof observed === "boolean" ? observed : null });
+    checks.push({
+      condition: "visual_change",
+      matched: typeof observed === "boolean" && observed === expectation.visual_change,
+      observed: typeof observed === "boolean" ? observed : null,
+      ...(typeof observed === "boolean" ? {} : { inconclusive: true, reason: "post_screenshot_unavailable" }),
+    });
   }
   const verificationTarget = applicationVerificationTarget(target);
   if (verificationTarget) {

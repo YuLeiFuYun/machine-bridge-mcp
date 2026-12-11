@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { actionableGuidance, BridgeError } from "../src/local/core/errors.mjs";
-import { normalizeToolResult } from "../src/local/runtime/call-registry.mjs";
+import { normalizeToolResult } from "../src/local/core/errors.mjs";
 import { atomicWriteText } from "../src/local/files/workspace-transaction.mjs";
 import { BoundedOutput } from "../src/local/files/workspace-transaction.mjs";
 import { LocalRuntime } from "../src/local/runtime/runtime.mjs";

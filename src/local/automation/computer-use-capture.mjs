@@ -50,7 +50,7 @@ export async function captureApplicationScreenshot(ctx, { application, screensho
 
 function applyObservationMarks(observation, elements, wantsMarks, dimensions = {}) {
   if (!wantsMarks) return;
-  const marks = projectSetOfMarks(elements);
+  const marks = projectSetOfMarks(elements, dimensions);
   observation.set_of_marks = marks;
   observation.capture.marks_included = true;
   if (marks.length > 0) {

@@ -6,7 +6,7 @@ const {
   DaemonRegistry, cancelReadyDaemonAuthority, notifyReadyDaemon,
   readyDaemonWaiterSnapshot, waitForReadyDaemon, immediateReadyDaemonForDispatch,
   readyDaemonForDispatch, sanitizeDaemonRelayDiagnostics, respondWithoutDurableObject,
-  admitGlobalStatefulRequest, admitStatefulRequest, durableObjectQuotaResponse,
+  admitGlobalStatefulRequest, admitNetworkStatefulRequest, admitStatefulRequest, durableObjectQuotaResponse,
   isDurableObjectQuotaError, outerWorkerErrorClass, statefulRateLimitKey, statefulRouteClass,
   workerGatewayErrorResponse,
   relayContract, WorkerToolError, WorkerObservability, ManagedJobMonitorClaimStore, applyCors, corsPreflight, SYNTHETIC_ACCOUNT_ID,
@@ -480,6 +480,50 @@ async function testWorkerStaticRoutes() {
   assert(limited?.status === 429 && limited.headers.get("retry-after") === "60", "stateful rate limiter lost its retry contract");
   const limiterFailure = await admitStatefulRequest(new Request("https://example.test/mcp"), { async limit() { throw new Error("synthetic limiter outage"); } });
   assert(limiterFailure === null, "rate-limiter outage disconnected authenticated traffic instead of failing open");
+
+  let observedNetworkKey = "";
+  const networkAllowed = await admitNetworkStatefulRequest(new Request("https://example.test/mcp", {
+    headers: { authorization: "Bearer synthetic-secret-one", "cf-connecting-ip": "203.0.113.10" },
+  }), { async limit({ key }) { observedNetworkKey = key; return { success: true }; } });
+  const expectedMcpNetworkKey = await statefulRateLimitKey(new Request("https://example.test/mcp", {
+    headers: { "cf-connecting-ip": "203.0.113.10" },
+  }));
+  assert(networkAllowed === null && observedNetworkKey === expectedMcpNetworkKey,
+    "authenticated MCP network limiter did not hash into the same stateful:mcp:network bucket");
+  let oauthNetworkLimiterCalls = 0;
+  await admitNetworkStatefulRequest(new Request("https://example.test/oauth/token", {
+    headers: { authorization: "Bearer synthetic-secret-one", "cf-connecting-ip": "203.0.113.10" },
+  }), { async limit() { oauthNetworkLimiterCalls += 1; return { success: true }; } });
+  await admitNetworkStatefulRequest(new Request("https://example.test/mcp", {
+    headers: { "cf-connecting-ip": "203.0.113.10" },
+  }), { async limit() { oauthNetworkLimiterCalls += 1; return { success: true }; } });
+  assert(oauthNetworkLimiterCalls === 0, "network surcharge limiter double-counted non-MCP or unauthenticated requests");
+
+  const limitCalls = [];
+  const blockedNetworkResponse = await handleOuterWorkerFetch(new Request("https://example.test/mcp", {
+    method: "POST",
+    headers: { authorization: "Bearer synthetic-bearer-flood", "cf-connecting-ip": "203.0.113.99" },
+  }), {
+    BRIDGE: { getByName() { return { fetch: async () => new Response("ok", { status: 200 }) }; } },
+    STATEFUL_RATE_LIMITER: { async limit({ key }) { limitCalls.push(["local", key]); return { success: false }; } },
+    STATEFUL_GLOBAL_RATE_LIMITER: { async limit({ key }) { limitCalls.push(["global", key]); return { success: true }; } },
+  }, { waitUntil() {} }, { server: "machine-bridge-mcp", version: "3.0.0-test" });
+  assert(blockedNetworkResponse.status === 429 && limitCalls.length === 1 && limitCalls[0][0] === "local",
+    "authenticated MCP requests bypassed per-IP network limiting or exhausted global quota first");
+  const orderedCalls = [];
+  const admittedOrderResponse = await handleOuterWorkerFetch(new Request("https://example.test/mcp", {
+    method: "POST",
+    headers: { authorization: "Bearer synthetic-secret-one", "cf-connecting-ip": "203.0.113.10" },
+  }), {
+    BRIDGE: { getByName() { return { fetch: async () => new Response("ok", { status: 200 }) }; } },
+    STATEFUL_RATE_LIMITER: { async limit({ key }) { orderedCalls.push(["local", key]); return { success: true }; } },
+    STATEFUL_GLOBAL_RATE_LIMITER: { async limit({ key }) { orderedCalls.push(["global", key]); return { success: true }; } },
+  }, { waitUntil() {} }, { server: "machine-bridge-mcp", version: "3.0.0-test" });
+  assert(admittedOrderResponse.status === 200 && orderedCalls.length === 3
+    && orderedCalls[0][1].startsWith("stateful:mcp:network:")
+    && orderedCalls[1][1] === firstAuthenticatedKey
+    && orderedCalls[2][1] === "stateful:global:mcp:example.test",
+    "outer worker stateful rate limiters executed out of order");
 
   assert(isDurableObjectQuotaError(new Error("Exceeded allowed volume of requests in Durable Objects free tier.")), "quota error detector missed free-tier exhaustion");
   assert(isDurableObjectQuotaError(new Error("outer", { cause: Object.assign(new Error("quota"), { code: "ERR_DURABLE_OBJECT_QUOTA_EXCEEDED" }) })), "quota detector missed a structured nested error");

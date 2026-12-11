@@ -1,3 +1,4 @@
+// @ts-check
 import { nonNegativeInteger, positiveInteger } from "./numbers.mjs";
 import { isPlainRecord } from "./records.mjs";
 
@@ -6,6 +7,16 @@ export const CONTROL_PLANE_TOOL_NAMES = Object.freeze([
   "list_roots",
 ]);
 
+/**
+ * @typedef {Readonly<{ maximum: number, reserved: number, ordinaryMaximum: number, reservedTools: Set<string> }>} ToolCallCapacityConfig
+ */
+
+/**
+ * @param {unknown} maximumValue
+ * @param {unknown} reservedValue
+ * @param {Iterable<string>} [reservedTools]
+ * @returns {ToolCallCapacityConfig}
+ */
 export function toolCallCapacityConfig(maximumValue, reservedValue, reservedTools = CONTROL_PLANE_TOOL_NAMES) {
   const maximum = positiveInteger(maximumValue, 1);
   const reserved = Math.min(nonNegativeInteger(reservedValue, 0), Math.max(0, maximum - 1));
@@ -17,6 +28,10 @@ export function toolCallCapacityConfig(maximumValue, reservedValue, reservedTool
   });
 }
 
+/**
+ * @param {{ active?: unknown, byTool?: unknown } | null | undefined} snapshot
+ * @param {ToolCallCapacityConfig} config
+ */
 export function toolCallCapacityUsage(snapshot, config) {
   const active = nonNegativeInteger(snapshot?.active, 0);
   const byTool = isPlainRecord(snapshot?.byTool) ? snapshot.byTool : {};
@@ -35,6 +50,11 @@ export function toolCallCapacityUsage(snapshot, config) {
   });
 }
 
+/**
+ * @param {{ active?: unknown, byTool?: unknown } | null | undefined} snapshot
+ * @param {ToolCallCapacityConfig} config
+ * @param {unknown} toolName
+ */
 export function toolCallAdmission(snapshot, config, toolName) {
   const usage = toolCallCapacityUsage(snapshot, config);
   if (usage.active >= config.maximum) return Object.freeze({ allowed: false, reason: "total_capacity", ...usage });

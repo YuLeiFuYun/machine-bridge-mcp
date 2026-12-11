@@ -1,6 +1,9 @@
 import { isIP } from "node:net";
 import { connect as tlsConnect } from "node:tls";
 import { classifyOperationalError } from "../core/log.mjs";
+import { positiveInteger } from "../../shared/numbers.mjs";
+
+export { positiveInteger as boundedPositiveInteger };
 
 const MAX_PROTOCOL_ERROR_CODE_CHARS = 64;
 
@@ -195,11 +198,6 @@ export function relayHttpStatusFromError(error) {
   const match = /^Unexpected server response: (\d{3})$/.exec(String(error?.message || ""));
   const parsed = Number(match?.[1]);
   return Number.isInteger(parsed) && parsed >= 100 && parsed <= 599 ? parsed : null;
-}
-
-export function boundedPositiveInteger(value, fallback) {
-  const number = Number(value);
-  return Number.isFinite(number) && number > 0 ? Math.floor(number) : fallback;
 }
 
 export function formatAttempts(value) {

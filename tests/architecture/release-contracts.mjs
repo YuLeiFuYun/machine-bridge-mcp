@@ -867,7 +867,7 @@ const runtimeRelayShutdownDrainSource = readFileSync(join(root, "src", "local", 
 const workerDaemonRegistrySource = readFileSync(join(root, "src", "worker", "daemon", "registry.ts"), "utf8");
 const workerDaemonReadyMessagesSource = readFileSync(join(root, "src", "worker", "daemon", "ready-messages.ts"), "utf8");
 const workerDaemonPlannedDrainSource = readFileSync(join(root, "src", "worker", "daemon", "ready-messages.ts"), "utf8");
-const workerToolRecoverySource = readFileSync(join(root, "src", "worker", "room", "tool-timeout.ts"), "utf8");
+const workerToolRecoverySource = readFileSync(join(root, "src", "worker", "core", "tool-timeout.ts"), "utf8");
 const workerContinuityEvidenceSource = readFileSync(join(root, "src", "worker", "daemon", "continuity-evidence.ts"), "utf8");
 const workerSocketDisconnectEvidenceSource = readFileSync(join(root, "src", "worker", "daemon", "continuity-evidence.ts"), "utf8");
 const workerContinuityPrivacySource = `${workerContinuityEvidenceSource}\n${workerSocketDisconnectEvidenceSource}`;
@@ -1921,7 +1921,7 @@ if (acceptedCodeql.size !== expectedCodeql.size || [...expectedCodeql].some((ite
   throw new Error("CodeQL exception inventory contains an unreviewed or missing exact finding");
 }
 const processExecutionSource = readLfSource("src", "local", "process", "execution.mjs");
-const shellSource = readFileSync(join(root, "src", "local", "deploy", "shell.mjs"), "utf8");
+const shellSource = readFileSync(join(root, "src", "local", "process", "shell-exec.mjs"), "utf8");
 if (shellSource.includes("MBM_PASS_ENV")) {
   throw new Error("minimal execution environment regained an ambient parent-environment bypass");
 }
@@ -2056,8 +2056,8 @@ for (const stale of [
 if (!architecture.includes("State schema version 6") || !architecture.includes("monotonic elapsed time") || !architecture.includes("Persisted timestamps and retention/credential expiry continue to use wall time")) {
   throw new Error("architecture documentation omitted the current state schema or monotonic deadline contract");
 }
-const workerToolTimeoutSource = readFileSync(join(root, "src", "worker", "room", "tool-timeout.ts"), "utf8");
-const managedJobReadTimeoutSource = readFileSync(join(root, "src", "worker", "room", "managed-job-contract.ts"), "utf8");
+const workerToolTimeoutSource = readFileSync(join(root, "src", "worker", "core", "tool-timeout.ts"), "utf8");
+const managedJobReadTimeoutSource = readFileSync(join(root, "src", "worker", "core", "tool-timeout.ts"), "utf8");
 const daemonToolRedeliverySource = readFileSync(join(root, "src", "worker", "room", "managed-job-hosted.ts"), "utf8");
 const processSessionReadSource = readFileSync(join(root, "src", "local", "process", "session-helpers.mjs"), "utf8");
 if (!workerToolTimeoutSource.includes("relayContract.processSessionStartExecutionTimeoutMs")) {

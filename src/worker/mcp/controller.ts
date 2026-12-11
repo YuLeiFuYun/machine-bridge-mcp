@@ -4,7 +4,7 @@ import { acceptsEventStream } from "./http-contract.ts";
 import { mcpStreamProxyId, mcpStreamRequestKey, type StreamProxyMode } from "./response-proxy.ts";
 import { McpRequestCancellationRegistry } from "./request-cancellation.ts";
 import { closedSubscriptionResponse, McpSubscriptionRegistry } from "./subscriptions.ts";
-import { GEMINI_MCP_PATH, NATIVE_MCP_PATH, type McpResourcePath, json } from "../room/http.ts";
+import { GEMINI_MCP_PATH, NATIVE_MCP_PATH, type McpResourcePath, json } from "../core/http.ts";
 import { cacheableResult, discoverResult, emptySubscriptionAcknowledgement, McpProtocolError, subscriptionAcknowledgement, subscriptionCompleteResult, toolsListChangedNotification, validateSubscriptionRequest } from "../../shared/mcp-protocol.mjs";
 import { asObject, rpcError, rpcResult, type JsonRpcRequest } from "./jsonrpc.ts";
 import { dispatchManagedJobMonitorResource } from "./job-monitor.ts";
@@ -94,7 +94,7 @@ export class McpController {
         return json(rpcError(null, -32600, "MCP requests require a non-null request id"), 400);
       }
       if (body.method === "notifications/cancelled") {
-        await this.handleCancelledNotification(request, input.authorized, body.params);
+        await this.handleCancelledNotification(input.authorized, body.params);
       }
       return new Response(null, { status: 202 });
     }
@@ -144,7 +144,7 @@ export class McpController {
     });
   }
 
-  private async handleCancelledNotification(request: Request, authorized: AuthorizedToken, rawParams: unknown): Promise<void> {
+  private async handleCancelledNotification(authorized: AuthorizedToken, rawParams: unknown): Promise<void> {
     const params = asObject(rawParams);
     const requestId = params.requestId;
     if (typeof requestId === "string" || typeof requestId === "number") {
@@ -157,11 +157,6 @@ export class McpController {
           await this.config.cancelClientRequest(active.requestKey);
         }
       }
-    }
-    const headerKey = mcpStreamRequestKey(mcpStreamProxyId(request));
-    if (headerKey) {
-      this.requestCancellations.cancel(headerKey);
-      await this.config.cancelClientRequest(headerKey);
     }
   }
 

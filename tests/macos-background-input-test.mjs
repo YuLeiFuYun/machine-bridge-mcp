@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { BridgeError } from "../src/local/core/errors.mjs";
@@ -15,6 +15,7 @@ await projectsSuccessfulDrag();
 await projectsSuccessfulScroll();
 await classifiesPreDispatchAndUnknownFailures();
 await cachesProbeStateAndSupportsExplicitReprobe();
+await retriesFailedProbeAfterTtlAndRejectsSymlinkCache();
 await cancelledProbeDoesNotPoisonCachedCapability();
 await cancelledBuildOwnerDoesNotCancelWaiter();
 console.log("macOS background input service test ok");
@@ -592,6 +593,57 @@ async function rebuildsWhenSourceChangesOrSidecarIsLegacy() {
     await writeFile(path.join(cacheRoot, "background-input-current.sha256"), `${"a".repeat(64)}\n`, "utf8");
     await service.probe({}, { force: true });
     assert.equal(compileCount, 3, "legacy plain-hex sidecar did not trigger a clean rebuild");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+async function retriesFailedProbeAfterTtlAndRejectsSymlinkCache() {
+  const root = await mkdtemp(path.join(tmpdir(), "mbm-bg-input-ttl-"));
+  const cacheRoot = path.join(root, "cache");
+  let clockMs = 10_000;
+  let probeRuns = 0;
+  const runProcess = async (cmd, argv, _timeoutMs, _allowFailure, _maxOutput, _context, _cwd, stdin) => {
+    if (cmd === "/usr/bin/xcrun") {
+      const output = argv[argv.indexOf("-o") + 1];
+      await writeFile(output, "synthetic-helper\n", "utf8");
+      await chmod(output, 0o700);
+      return { code: 0, stdout: "", stderr: "" };
+    }
+    JSON.parse(stdin);
+    probeRuns += 1;
+    if (probeRuns === 1) {
+      return { code: 4, stdout: `${JSON.stringify({ ok: false, backend: "skylight-experimental", dispatch_started: false, error: "transient_probe_error" })}\n`, stderr: "" };
+    }
+    return { code: 0, stdout: `${JSON.stringify({ ok: true, backend: "skylight-experimental", dispatch_started: false })}\n`, stderr: "" };
+  };
+  try {
+    const service = new MacosBackgroundInputService({
+      runProcess, cacheRoot, platform: "darwin", sourceRoot: path.resolve("."), now: () => clockMs, failureProbeTtlMs: 30_000,
+    });
+    const first = await service.probe();
+    assert.equal(first.ok, false);
+    clockMs += 10_000;
+    const withinTtl = await service.probe();
+    assert.equal(withinTtl.ok, false);
+    assert.equal(probeRuns, 1);
+    clockMs += 25_000;
+    const retried = await service.probe();
+    assert.equal(retried.ok, true);
+    assert.equal(probeRuns, 2);
+    clockMs += 60_000;
+    const settled = await service.probe();
+    assert.equal(settled.ok, true);
+    assert.equal(probeRuns, 2);
+
+    if (process.platform !== "win32") {
+      const targetDir = path.join(root, "real-dir");
+      const linkCache = path.join(root, "symlink-cache");
+      await mkdir(targetDir, { recursive: true });
+      await symlink(targetDir, linkCache);
+      const linkService = new MacosBackgroundInputService({ runProcess, cacheRoot: linkCache, platform: "darwin", sourceRoot: path.resolve(".") });
+      await assert.rejects(() => linkService.ensureBuilt({}), /non-symlink directory/);
+    }
   } finally {
     await rm(root, { recursive: true, force: true });
   }

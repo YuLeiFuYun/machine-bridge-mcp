@@ -3,7 +3,7 @@ import { chmod, link, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { tmpdir } from "node:os";
-import { runExecutable } from "../deploy/shell.mjs";
+import { runExecutable } from "../process/shell-exec.mjs";
 import { chmodRegularFileIfIdentitySync, openRegularFileSync, readBoundedRegularFileWithInfoSync, unlinkRegularFileIfIdentitySync } from "../core/secure-file.mjs";
 import { filesystemIdentity, sameFilesystemIdentity } from "../core/filesystem-identity.mjs";
 
@@ -13,8 +13,20 @@ const GENERATED_KEY_IDENTITIES = Symbol("generated-key-identities");
 
 export async function generateSshKeyPair(options = {}) {
   const request = normalizeKeyRequest(options);
-  await mkdir(request.parent, { recursive: true, mode: 0o700 });
-  if (process.platform !== "win32") await chmod(request.parent, 0o700);
+  let parentInfo = null;
+  try { parentInfo = lstatSync(request.parent); } catch (error) { if (error?.code !== "ENOENT") throw error; }
+  if (parentInfo) {
+    if (parentInfo.isSymbolicLink() || !parentInfo.isDirectory()) {
+      throw new Error("SSH key parent path must be a real directory");
+    }
+  } else {
+    await mkdir(request.parent, { recursive: true, mode: 0o700 });
+    const createdInfo = lstatSync(request.parent);
+    if (createdInfo.isSymbolicLink() || !createdInfo.isDirectory()) {
+      throw new Error("SSH key parent path must be a real directory");
+    }
+    if (process.platform !== "win32") await chmod(request.parent, 0o700);
+  }
 
   const existing = await inspectExistingKeyFiles(request.privateKeyPath, request.publicKeyPath);
   if (existing) {

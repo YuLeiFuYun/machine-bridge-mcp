@@ -41,16 +41,35 @@ private let providerName = "macos-secure-enclave-v1"
 private struct MachineBridgeTrustBroker {
     static func main() {
         do {
+            let usage = "usage: machine-bridge-trust-broker <ensure|public|sign|delete|status> --tag <tag> [--reason <text>]"
             let arguments = CommandLine.arguments
-            guard arguments.count >= 4, arguments[2] == "--tag" else {
-                throw BrokerError.usage("usage: machine-bridge-trust-broker <ensure|public|sign|delete|status> --tag <tag> [--reason <text>]")
+            guard arguments.count >= 4, arguments.count % 2 == 0 else {
+                throw BrokerError.usage(usage)
             }
             let action = arguments[1]
-            let tag = arguments[3]
+            var parsedTag: String?
+            var parsedReason: String?
+            var index = 2
+            while index < arguments.count {
+                let flag = arguments[index]
+                let value = arguments[index + 1]
+                switch flag {
+                case "--tag":
+                    guard parsedTag == nil else { throw BrokerError.usage(usage) }
+                    parsedTag = value
+                case "--reason":
+                    guard parsedReason == nil else { throw BrokerError.usage(usage) }
+                    parsedReason = value
+                default:
+                    throw BrokerError.usage(usage)
+                }
+                index += 2
+            }
+            guard let tag = parsedTag else { throw BrokerError.usage(usage) }
             guard tag.range(of: #"^[A-Za-z0-9._-]{8,180}$"#, options: .regularExpression) != nil else {
                 throw BrokerError.invalidInput("key tag is invalid")
             }
-            let reason = option("--reason", in: arguments) ?? "Authorize Machine Bridge startup"
+            let reason = parsedReason ?? "Authorize Machine Bridge startup"
             let result: Output
             switch action {
             case "ensure":
@@ -111,6 +130,7 @@ private func ensurePrivateKey(tag: String) throws -> SecKey {
         kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
         kSecAttrKeySizeInBits as String: 256,
         kSecAttrTokenID as String: kSecAttrTokenIDSecureEnclave,
+        kSecUseDataProtectionKeychain as String: true,
         kSecPrivateKeyAttrs as String: privateAttributes,
     ]
     var keyError: Unmanaged<CFError>?
@@ -130,12 +150,10 @@ private func existingPrivateKey(tag: String) throws -> SecKey? {
 }
 
 private func deletePrivateKey(tag: String) throws {
-    guard let key = try existingPrivateKey(tag: tag) else { return }
+    guard let _ = try existingPrivateKey(tag: tag) else { return }
     var query = keyQuery(tag: tag, returnRef: false, allowInteraction: false, prompt: nil)
     query.removeValue(forKey: kSecReturnRef as String)
     query.removeValue(forKey: kSecMatchLimit as String)
-    query[kSecAttrTokenID as String] = kSecAttrTokenIDSecureEnclave
-    query[kSecMatchItemList as String] = [key]
     let status = SecItemDelete(query as CFDictionary)
     guard status == errSecSuccess || status == errSecItemNotFound else { throw BrokerError.security(status, "delete key") }
 }
@@ -179,6 +197,8 @@ private func keyQuery(tag: String, returnRef: Bool, allowInteraction: Bool, prom
         kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
         kSecAttrKeyClass as String: kSecAttrKeyClassPrivate,
         kSecAttrApplicationTag as String: Data(tag.utf8),
+        kSecAttrTokenID as String: kSecAttrTokenIDSecureEnclave,
+        kSecUseDataProtectionKeychain as String: true,
         kSecReturnRef as String: returnRef,
         kSecMatchLimit as String: kSecMatchLimitOne,
     ]
@@ -250,11 +270,6 @@ private func derToP1363(_ data: Data) throws -> Data {
     let s = try readInteger()
     guard index == data.count else { throw BrokerError.invalidInput("ECDSA signature has trailing bytes") }
     return r + s
-}
-
-private func option(_ name: String, in arguments: [String]) -> String? {
-    guard let index = arguments.firstIndex(of: name), index + 1 < arguments.count else { return nil }
-    return arguments[index + 1]
 }
 
 private func emit<T: Encodable>(_ value: T) throws {

@@ -1,11 +1,11 @@
 import { acknowledgeAuthorityRevocation, authorityRevocationAckId } from "../oauth/authority-revocations.ts";
 import type { DaemonChannel } from "./channel.ts";
-import { daemonCallNotReceivedAfterReconnectError, daemonToolError, dispatchedDaemonPlannedDrainError } from "../room/errors.ts";
-import type { PendingCallOutcome, PendingCallRegistry } from "../room/pending-calls.ts";
-import type { WorkerObservability } from "../room/observability.ts";
+import { daemonCallNotReceivedAfterReconnectError, daemonToolError, dispatchedDaemonPlannedDrainError } from "../core/errors.ts";
+import type { PendingCallOutcome, PendingCallRegistry } from "./pending-calls.ts";
+import type { WorkerObservability } from "../core/observability.ts";
 import { trySendDaemonChannel } from "./channel.ts";
 import { recordWorkerPlannedDrain } from "./continuity-evidence.ts";
-import { daemonResumeMissingCallIds } from "../room/websocket-protocol.ts";
+import { daemonResumeMissingCallIds } from "../core/websocket-protocol.ts";
 
 export type ReadyMessageDisposition = Readonly<{
   ok: boolean;

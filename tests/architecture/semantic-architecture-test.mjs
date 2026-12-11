@@ -12,6 +12,7 @@ import {
   measureSemanticComplexity,
 } from "./semantic-analyzer.mjs";
 import { toolNamesForPolicy, policyProfile } from "../../src/local/core/policy.mjs";
+import { AccountAccessGate } from "../../src/local/state/account-admin.mjs";
 import { CODE_MODE_SDK_RESOURCE_URI, readHelpResource } from "../../src/shared/help-resources.mjs";
 
 const root = resolve(fileURLToPath(new URL("../..", import.meta.url)));
@@ -107,7 +108,7 @@ for (const expected of ["expandHome", "resolveWorkspace", "defaultFirstRunWorksp
   assert(workspacePathsExports.some((e) => e.name === expected), `workspace-paths.mjs missing expected semantic export: ${expected}`);
 }
 
-const stdioSource = readFileSync(join(root, "src", "local", "transport", "stdio.mjs"), "utf8");
+const stdioSource = readFileSync(join(root, "src", "local", "cli", "stdio.mjs"), "utf8");
 assert(hasSemanticImport(stdioSource, "../shared/help-resources.mjs", { requiredSymbols: ["HELP_RESOURCES", "readHelpResource"] }),
   "stdio.mjs does not semantically import help resources");
 assert(hasSemanticImport(stdioSource, "../shared/mcp-task-contract.mjs", { requiredSymbols: ["MCP_TASK_EXTENSION_ID", "supportsMcpTasks"] }),
@@ -131,6 +132,7 @@ const shellFamily = new Set(Object.entries(securityContract.tools)
 assert.ok(Array.from(shellFamily).every((tool) => ownerOnly.has(tool)),
   "all shell family tools must remain in ownerOnlyTools");
 
+const accountAccessGate = new AccountAccessGate();
 for (const [role, spec] of Object.entries(accessContract.roles)) {
   if (role === accessContract.ownerRole) continue;
   const reachable = toolNamesForPolicy(policyProfile(spec.profile, "explicit"))
@@ -138,6 +140,20 @@ for (const [role, spec] of Object.entries(accessContract.roles)) {
   const reachableShell = reachable.filter((name) => shellFamily.has(name));
   assert.equal(reachableShell.length, 0,
     `role ${role} can reach shell tool(s) [${reachableShell.join(", ")}]; delegated sandbox becomes policy-reachable`);
+  const gateNames = new Set(accountAccessGate.names(role));
+  for (const shellTool of shellFamily) {
+    assert.equal(gateNames.has(shellTool), false, `AccountAccessGate exposed shell tool ${shellTool} to ${role}`);
+    assert.throws(() => accountAccessGate.assert(role, shellTool), /reserved for the owner account|denied/i);
+  }
+  const relayAuthority = accountAccessGate.authority({
+    account_id: "acct_0123456789abcdefghij",
+    account_version: 1,
+    client_id: `mcp_client_${"a".repeat(43)}`,
+    family_id: `mcp_family_${"b".repeat(43)}`,
+    role,
+  }, policyProfile("full", "explicit"), "relay");
+  assert.equal(relayAuthority.effectivePolicy.execMode, "off",
+    `AccountAccessGate left execMode active for non-owner role ${role}`);
 }
 
 // 9. Contract anchor: Code Mode SDK resource must project valid TypeScript declarations

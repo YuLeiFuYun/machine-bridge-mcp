@@ -1,7 +1,7 @@
 import type { AuthorizedToken } from "../oauth/authority.ts";
 import relayContract from "../../shared/relay-contract.json" with { type: "json" };
-import { WorkerToolError } from "../room/errors.ts";
-import { verifyManagedJobCapability } from "../room/managed-job-contract.ts";
+import { WorkerToolError } from "../core/errors.ts";
+import { verifyManagedJobCapability } from "./managed-job-contract.ts";
 import type { AuthorityRevocation } from "../../shared/authority-revocation.mjs";
 import { JOB_MONITOR_CLAIM_TTL_MS, ManagedJobMonitorClaimStore } from "./job-monitor-store.ts";
 import { cacheableResult, McpProtocolError } from "../../shared/mcp-protocol.mjs";
@@ -14,11 +14,11 @@ export const JOB_MONITOR_CLAIM_TOOL = "claim_job_monitor";
 
 export const JOB_MONITOR_READ_TOOL = "read_job_monitor";
 
-const JOB_ID = /^job_[A-Za-z0-9_-]{24,}$/;
+const JOB_ID = /^job_[A-Za-z0-9_-]{24,128}$/;
 
 const RECOVERY_KEY = { type: "string", pattern: "^mcp_jr_[A-Za-z0-9_-]{43}$" };
 
-const JOB_ID_SCHEMA = { type: "string", pattern: "^job_[A-Za-z0-9_-]{24,}$" };
+const JOB_ID_SCHEMA = { type: "string", pattern: "^job_[A-Za-z0-9_-]{24,128}$", maxLength: 132 };
 
 export function managedJobMonitorRenderToolDefinition(): Record<string, unknown> {
   return {

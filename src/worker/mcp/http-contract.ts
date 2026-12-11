@@ -1,6 +1,6 @@
 import { MCP_HEADER_MISMATCH, MCP_PROTOCOL_VERSIONS, MCP_REMOVED_PROTOCOL_MESSAGE, McpProtocolError, requestProtocolVersion, validateRequestMetadata } from "../../shared/mcp-protocol.mjs";
 import { rpcError, type JsonRpcRequest } from "./jsonrpc.ts";
-import { json } from "../room/http.ts";
+import { json } from "../core/http.ts";
 
 const HEADER_TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 
@@ -105,13 +105,18 @@ export function decodeMcpHeaderValue(value: string): string {
   const encoded = match[1];
   if (encoded === undefined || encoded.length % 4 !== 0) throw headerMismatch("Mirrored MCP header contains invalid Base64");
   let bytes: Uint8Array;
+  let canonical: string;
   try {
     const binary = atob(encoded);
     bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+    let roundTrip = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      roundTrip += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    }
+    canonical = btoa(roundTrip);
   } catch {
     throw headerMismatch("Mirrored MCP header contains invalid Base64");
   }
-  const canonical = btoa(String.fromCharCode(...bytes));
   if (canonical !== encoded) throw headerMismatch("Mirrored MCP header contains non-canonical Base64");
   try {
     return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
@@ -257,7 +262,7 @@ function visitSchema(
 function mirroredValueEquals(headerValue: string, bodyValue: unknown, type: HeaderBinding["type"]): boolean {
   if (type === "string") return typeof bodyValue === "string" && headerValue === bodyValue;
   if (type === "boolean") return typeof bodyValue === "boolean" && headerValue === String(bodyValue);
-  if (typeof bodyValue !== "number" || !Number.isSafeInteger(bodyValue)) return false;
+  if (typeof bodyValue !== "number" || !Number.isSafeInteger(bodyValue) || !/^-?(?:0|[1-9][0-9]*)(?:\.0+)?$/.test(headerValue)) return false;
   const parsed = Number(headerValue);
   return Number.isSafeInteger(parsed) && parsed === bodyValue;
 }

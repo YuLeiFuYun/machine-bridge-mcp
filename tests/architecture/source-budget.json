@@ -1,7 +1,7 @@
 {
-  "_note": "Ratchet for production source size. The budget is a baseline plus a small fixed headroom, not the current value: ordinary feature work must not be blocked by the ratchet. Lower the numbers after consolidating modules; raising them requires a recorded review that explains why the new file, byte, or micro-module is necessary. 3.0.0-beta.223 review: consolidated totalFiles (536->247) and raised totalBytes 3150000->3190000 (+40 KiB) for browser_network_log CDP capture/redaction, isolated_worktree Git lifecycle/preflight, /mcp/gemini stateless 2025-11-25 endpoint, per-principal taint/StuckLoopDetector guardrails, include_marks/size_budget, and verify/pair CLI.",
+  "_note": "Ratchet for production source size. The budget is a baseline plus a small fixed headroom, not the current value: ordinary feature work must not be blocked by the ratchet. Lower the numbers after consolidating modules; raising them requires a recorded review that explains why the new file, byte, or micro-module is necessary. 3.0.0-beta.223 review: consolidated totalFiles (536->247) and raised totalBytes 3150000->3190000 (+40 KiB) for browser_network_log CDP capture/redaction, isolated_worktree Git lifecycle/preflight, /mcp/gemini stateless 2025-11-25 endpoint, per-principal taint/StuckLoopDetector guardrails, include_marks/size_budget, and verify/pair CLI. 3.0.0-beta.224 review: raised totalBytes 3190000->3220000 (+30 KiB) for P0-P3 security and reliability hardening across Worker OAuth/DPoP/DO channels, local runtime authority/taint/locks, transport resilience, and Swift/extension/Computer Use validation.",
   "totalFiles": 270,
-  "totalBytes": 3190000,
+  "totalBytes": 3220000,
   "maxModuleBytes": 96000,
   "microFiles": 24,
   "flatDirectories": {

@@ -291,20 +291,30 @@ async function classifyOperationDecision(name, args = {}, options = {}) {
   return null;
 }
 
+function stepEnvValues(step) {
+  return step?.env && typeof step.env === "object" ? Object.values(step.env) : [];
+}
+
 function jobUsesProtectedResources(args) {
   const steps = [...(Array.isArray(args?.steps) ? args.steps : []), ...(Array.isArray(args?.finally_steps) ? args.finally_steps : [])];
   return steps.some((step) => Boolean(step?.stdin_resource)
     || (step?.env_resources && Object.keys(step.env_resources).length > 0)
-    || (Array.isArray(step?.argv) && step.argv.some((value) => RESOURCE_TOKEN.test(String(value)))));
+    || (Array.isArray(step?.argv) && step.argv.some((value) => RESOURCE_TOKEN.test(String(value))))
+    || stepEnvValues(step).some((value) => RESOURCE_TOKEN.test(String(value))));
 }
 
 function protectedJobProjection(args) {
   const steps = [...(Array.isArray(args?.steps) ? args.steps : []), ...(Array.isArray(args?.finally_steps) ? args.finally_steps : [])];
+  const tokenCount = (values) => values.reduce(
+    (total, value) => total + (String(value).match(/\{\{resource:[a-z][a-z0-9._-]{0,63}\}\}/g)?.length || 0),
+    0,
+  );
   return {
     step_count: steps.length,
     resource_reference_count: steps.reduce((count, step) => count + (step?.stdin_resource ? 1 : 0)
       + Object.keys(step?.env_resources || {}).length
-      + (Array.isArray(step?.argv) ? step.argv.reduce((total, value) => total + (String(value).match(/\{\{resource:[a-z][a-z0-9._-]{0,63}\}\}/g)?.length || 0), 0) : 0), 0),
+      + (Array.isArray(step?.argv) ? tokenCount(step.argv) : 0)
+      + tokenCount(stepEnvValues(step)), 0),
   };
 }
 

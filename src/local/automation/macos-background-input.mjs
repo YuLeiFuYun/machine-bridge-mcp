@@ -15,16 +15,27 @@ const BACKGROUND_INPUT_BINARY_NAME = "background-input-current";
 const BACKGROUND_INPUT_DIGEST_PATTERN = /^[a-f0-9]{64}$/;
 
 export class MacosBackgroundInputService {
-  constructor({ runProcess, cacheRoot, platform = process.platform, sourceRoot = packageRoot }) {
+  constructor({
+    runProcess,
+    cacheRoot,
+    platform = process.platform,
+    sourceRoot = packageRoot,
+    now = () => Date.now(),
+    failureProbeTtlMs = 30_000,
+  }) {
     if (typeof runProcess !== "function") throw new Error("macOS background input requires runProcess");
     if (typeof cacheRoot !== "string" || !cacheRoot || !path.isAbsolute(cacheRoot)) throw new Error("macOS background input requires an absolute cacheRoot string");
+    if (typeof now !== "function") throw new Error("macOS background input requires a now clock function");
     this.runProcess = runProcess;
     this.cacheRoot = path.resolve(cacheRoot);
     this.platform = platform;
     this.sourcePath = path.resolve(sourceRoot, SOURCE_RELATIVE);
+    this.now = now;
+    this.failureProbeTtlMs = Number.isFinite(failureProbeTtlMs) && failureProbeTtlMs >= 0 ? failureProbeTtlMs : 30_000;
     this.binaryPath = "";
     this.buildPromise = null;
     this.lastProbe = null;
+    this.lastProbeAt = 0;
   }
 
   configured() {
@@ -44,15 +55,20 @@ export class MacosBackgroundInputService {
   async probe(context = {}, { force = false } = {}) {
     if (!this.configured()) {
       this.lastProbe = { ok: false, backend: "skylight-experimental", error: "unsupported_platform_before_dispatch" };
+      this.lastProbeAt = this.now();
       return { ...this.lastProbe };
     }
-    if (!force && this.lastProbe) return { ...this.lastProbe };
+    if (!force && this.lastProbe && (this.lastProbe.ok === true || (this.now() - this.lastProbeAt) < this.failureProbeTtlMs)) {
+      return { ...this.lastProbe };
+    }
     try {
       const result = await this.runHelper({ operation: "probe" }, 30, context);
       this.lastProbe = { ...result, error: safeErrorCode(result.error) };
+      this.lastProbeAt = this.now();
     } catch (error) {
       if (errorCode(error) === "cancelled") throw error;
       this.lastProbe = { ok: false, backend: "skylight-experimental", error: "helper_probe_failed_before_dispatch" };
+      this.lastProbeAt = this.now();
     }
     return { ...this.lastProbe };
   }
@@ -266,6 +282,10 @@ export class MacosBackgroundInputService {
     const source = await readFile(this.sourcePath);
     const sourceSha256 = sha256Digest(source);
     await mkdir(this.cacheRoot, { recursive: true, mode: 0o700 });
+    const cacheInfo = await lstat(this.cacheRoot);
+    if (cacheInfo.isSymbolicLink() || !cacheInfo.isDirectory()) {
+      throw new Error("macOS native input cache root must be a non-symlink directory");
+    }
     await chmod(this.cacheRoot, 0o700);
     // A stable binary path keeps the macOS TCC (Accessibility) grant valid across upgrades.
     // Integrity comes from binding both the Swift source digest and compiled binary digest.
@@ -297,7 +317,13 @@ export class MacosBackgroundInputService {
       // Publish the digest last: a crash in between leaves a stale sidecar, which fails
       // verification and triggers a rebuild instead of running unverified bytes.
       try { await rename(digestTemporary, digestPath); }
-      catch { await writeFile(digestPath, sidecar, { mode: 0o600 }); }
+      catch (error) {
+        let isLink = false;
+        try { isLink = (await lstat(digestPath)).isSymbolicLink(); } catch { /* Missing sidecar before fallback write is expected. */ }
+        if (isLink) throw new Error("macOS native input digest path must not be a symlink");
+        if (process.platform !== "win32") throw error;
+        await writeFile(digestPath, sidecar, { mode: 0o600 });
+      }
       return output;
     } finally {
       await rm(temporary, { force: true }).catch(() => { /* Preserve the primary native-helper result; temp cleanup is best-effort. */ });
@@ -328,12 +354,13 @@ export function applicationBackgroundInputConfiguration(applicationAutomation, r
   return { backgroundVisualBackend, backgroundInputService };
 }
 
-async function executableRegularFile(value) {
+async function trustedRegularFile(value, { requireExecutable = false } = {}) {
   try {
     const info = await lstat(value);
     const currentUid = typeof process.getuid === "function" ? process.getuid() : null;
     const trustedOwner = currentUid === null || info.uid === currentUid || info.uid === 0;
-    return info.isFile() && !info.isSymbolicLink() && trustedOwner && (info.mode & 0o111) !== 0 && (info.mode & 0o022) === 0;
+    const executableOk = !requireExecutable || (info.mode & 0o111) !== 0;
+    return info.isFile() && !info.isSymbolicLink() && trustedOwner && executableOk && (info.mode & 0o022) === 0;
   } catch { return false; }
 }
 
@@ -360,9 +387,11 @@ async function sha256File(filePath) {
  */
 async function verifiedExecutable(binaryPath, expectedSourceSha256) {
   if (!BACKGROUND_INPUT_DIGEST_PATTERN.test(expectedSourceSha256)) return false;
-  if (!await executableRegularFile(binaryPath)) return false;
+  const sidecarPath = `${binaryPath}.sha256`;
+  if (!await trustedRegularFile(binaryPath, { requireExecutable: true })) return false;
+  if (!await trustedRegularFile(sidecarPath)) return false;
   try {
-    const parsed = JSON.parse(await readFile(`${binaryPath}.sha256`, "utf8"));
+    const parsed = JSON.parse(await readFile(sidecarPath, "utf8"));
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
     if (parsed.schema_version !== 1) return false;
     const recordedSource = typeof parsed.source_sha256 === "string" ? parsed.source_sha256.trim().toLowerCase() : "";
