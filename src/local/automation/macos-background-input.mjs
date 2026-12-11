@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { chmod, lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { errorCode } from "../core/errors.mjs";
+import { replaceFileAtomicallySync } from "../core/exclusive-file.mjs";
 import { applicationInputOutcomeUnknown, applicationInputPreflightUnavailable, applicationProcessIdentityChanged } from "./computer-use-contracts.mjs";
 import { packageRoot } from "../core/timing.mjs";
 
@@ -294,7 +295,6 @@ export class MacosBackgroundInputService {
     const temporary = `${output}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
     const temporarySource = `${temporary}.swift`;
     const digestPath = `${output}.sha256`;
-    const digestTemporary = `${digestPath}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
     try {
       await writeFile(temporarySource, source, { mode: 0o600, flag: "wx" });
       await this.runProcess(
@@ -308,7 +308,6 @@ export class MacosBackgroundInputService {
       await chmod(temporary, 0o700);
       const binarySha256 = sha256Digest(await readFile(temporary));
       const sidecar = `${JSON.stringify({ schema_version: 1, source_sha256: sourceSha256, binary_sha256: binarySha256 })}\n`;
-      await writeFile(digestTemporary, sidecar, { mode: 0o600, flag: "wx" });
       try { await rename(temporary, output); }
       catch (error) {
         if (!await verifiedExecutable(output, sourceSha256)) throw error;
@@ -316,19 +315,15 @@ export class MacosBackgroundInputService {
       await chmod(output, 0o700);
       // Publish the digest last: a crash in between leaves a stale sidecar, which fails
       // verification and triggers a rebuild instead of running unverified bytes.
-      try { await rename(digestTemporary, digestPath); }
-      catch (error) {
-        let isLink = false;
-        try { isLink = (await lstat(digestPath)).isSymbolicLink(); } catch { /* Missing sidecar before fallback write is expected. */ }
-        if (isLink) throw new Error("macOS native input digest path must not be a symlink");
-        if (process.platform !== "win32") throw error;
-        await writeFile(digestPath, sidecar, { mode: 0o600 });
+      try {
+        replaceFileAtomicallySync(digestPath, sidecar, { mode: 0o600 });
+      } catch (error) {
+        if (!await verifiedExecutable(output, sourceSha256)) throw error;
       }
       return output;
     } finally {
       await rm(temporary, { force: true }).catch(() => { /* Preserve the primary native-helper result; temp cleanup is best-effort. */ });
       await rm(temporarySource, { force: true }).catch(() => { /* Preserve the primary native-helper result; source cleanup is best-effort. */ });
-      await rm(digestTemporary, { force: true }).catch(() => { /* Preserve the primary native-helper result; temp cleanup is best-effort. */ });
     }
   }
 }

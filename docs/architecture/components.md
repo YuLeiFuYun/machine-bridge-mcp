@@ -96,7 +96,7 @@ Loopback browser broker, pairing, extension protocol/operations, desktop AppKit/
 | `src/local/automation/computer-use-verification.mjs` | 576 | no | 22 |
 | `src/local/automation/computer-use-verify.mjs` | 215 | no | 4 |
 | `src/local/automation/computer-use.mjs` | 406 | no | 1 |
-| `src/local/automation/macos-background-input.mjs` | 493 | no | 2 |
+| `src/local/automation/macos-background-input.mjs` | 488 | no | 2 |
 
 ### `src/local/cli/` (8 files)
 
