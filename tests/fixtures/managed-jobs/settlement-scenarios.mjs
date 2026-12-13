@@ -69,13 +69,19 @@ for (const fault of ["admission", "resource", "launch", "release", "status"]) te
   if (fault === "launch") mkdirSync(cwd);
   const first = fault === "resource" ? print("{{temp:missing}}")
     : fault === "launch" ? { ...print("no cwd"), cwd } : print("attempt");
+  // Release/status faults still run the first cleanup command. Have the next
+  // real command record both its output and its own failure instead of adding
+  // a fourth process. The pre-launch faults also verify a later successful step.
+  const firstMayRun = fault === "release" || fault === "status";
+  const independentFailure = { argv: [process.execPath, "-e", "process.stdout.write('independent failure'); process.exitCode=24"] };
   const done = await settle(manager, {
     steps: [{ argv: [process.execPath, "-e", "if(process.argv[1]) require('node:fs').rmdirSync(process.argv[1]); process.exitCode=23", ...(fault === "launch" ? [cwd] : [])] }],
-    finally_steps: [first, { argv: [process.execPath, "-e", "process.exitCode=24"] }, print("independent")],
+    finally_steps: [first, independentFailure, ...(firstMayRun ? [] : [print("independent")])],
   });
   assert.equal(done.result.steps[0]?.code, 23);
   assert.equal(done.status, "failed_cleanup_failed");
-  assert.equal(done.result.finally_steps.at(-1)?.stdout, "independent");
+  assert.equal(done.result.finally_steps[1].stdout, "independent failure");
+  if (!firstMayRun) assert.equal(done.result.finally_steps[2].stdout, "independent");
   assert.equal(done.result.finally_steps[1].code, 24);
   assert.equal(done.result.finally_steps[1].error_reason, "step_nonzero_exit");
   assert.equal(done.result.error_reason, "step_nonzero_exit");
