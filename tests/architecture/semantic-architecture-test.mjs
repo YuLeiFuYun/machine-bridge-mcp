@@ -55,6 +55,11 @@ assert.equal(perfCalls[0].line, 13, "call line mismatch");
 const dateCalls = findSemanticCalls(sampleCode, { memberObject: "Date", memberProperty: "now" });
 assert.equal(dateCalls.length, 0, "commented-out Date.now() was falsely detected as a call expression");
 
+assert.deepEqual(findSemanticCalls("update(file, item.hunks, LIMIT, shared);", { callee: "update" })[0].argumentNames,
+  ["file", "item.hunks", "LIMIT", "shared"]);
+assert.deepEqual(findSemanticCalls('update("file", item[key], 42, make());', { callee: "update" })[0].argumentNames,
+  [null, null, null, null]);
+
 // 3. Verify semantic exports
 const exports = getSemanticExports(sampleCode, "sample.mjs");
 const exportNames = exports.map((e) => e.name);
@@ -97,6 +102,17 @@ assert(errorsExports.some((e) => e.name === "BridgeError" && e.kind === "class")
 assert(errorsExports.some((e) => e.name === "actionableGuidance" && e.kind === "function"));
 assert(errorsExports.some((e) => e.name === "publicError" && e.kind === "function"));
 
+const resultSource = readFileSync(join(root, "src", "local", "core", "tool-result.mjs"), "utf8");
+const resultExports = getSemanticExports(resultSource, "tool-result.mjs");
+for (const symbol of ["MAX_TOOL_RESULT_BYTES", "normalizeToolResult"]) {
+  assert(resultExports.some(({ name }) => name === symbol));
+  assert(!errorsExports.some(({ name }) => name === symbol));
+}
+assert(hasSemanticImport(resultSource, "./errors.mjs", { requiredSymbols: ["BridgeError"] }));
+const executor = readFileSync(join(root, "src", "local", "runtime", "tool-executor.mjs"), "utf8");
+assert(hasSemanticImport(executor, "../core/tool-result.mjs", { requiredSymbols: ["normalizeToolResult"] }));
+assert.equal(findSemanticCalls(executor, { callee: "normalizeToolResult" }).length, 1);
+
 const computerUseSource = readFileSync(join(root, "src", "local", "automation", "computer-use.mjs"), "utf8");
 assert(hasSemanticImport(computerUseSource, "./computer-use-policies.mjs"));
 assert(hasSemanticImport(computerUseSource, "./computer-use-contracts.mjs"));
@@ -111,7 +127,7 @@ for (const expected of ["expandHome", "resolveWorkspace", "defaultFirstRunWorksp
 const stdioSource = readFileSync(join(root, "src", "local", "cli", "stdio.mjs"), "utf8");
 assert(hasSemanticImport(stdioSource, "../shared/help-resources.mjs", { requiredSymbols: ["HELP_RESOURCES", "readHelpResource"] }),
   "stdio.mjs does not semantically import help resources");
-assert(hasSemanticImport(stdioSource, "../shared/mcp-task-contract.mjs", { requiredSymbols: ["MCP_TASK_EXTENSION_ID", "supportsMcpTasks"] }),
+assert(hasSemanticImport(stdioSource, "../shared/mcp-task-contract.mjs", { requiredSymbols: ["MCP_TASK_EXTENSION_ID", "isMcpTaskMethod", "validateMcpTaskRequest", "validateMcpTaskSubscription"] }),
   "stdio.mjs does not semantically import MCP task contracts");
 
 const helpResourcesSource = readFileSync(join(root, "src", "shared", "help-resources.mjs"), "utf8");

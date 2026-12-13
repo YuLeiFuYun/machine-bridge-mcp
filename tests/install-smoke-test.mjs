@@ -56,7 +56,7 @@ try {
     throw new Error(`installed package retained repository-only scripts: ${Object.keys(pkg.scripts || {}).join(", ")}`);
   }
   if (containsNamedEntry(installedPackage, "fsevents")) throw new Error("optional fsevents package remained in the documented runtime installation");
-  for (const name of ["wrangler", "miniflare"]) {
+  for (const name of ["wrangler", "miniflare", "cf"]) {
     if (containsNamedEntry(installedPackage, name)) throw new Error(`published runtime package retained private control-plane dependency ${name}`);
   }
 

@@ -3,9 +3,9 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { actionableGuidance, BridgeError } from "../src/local/core/errors.mjs";
-import { normalizeToolResult } from "../src/local/core/errors.mjs";
+import { normalizeToolResult } from "../src/local/core/tool-result.mjs";
 import { atomicWriteText } from "../src/local/files/workspace-transaction.mjs";
-import { BoundedOutput } from "../src/local/files/workspace-transaction.mjs";
+import { BoundedOutput } from "../src/local/process/bounded-output.mjs";
 import { LocalRuntime } from "../src/local/runtime/runtime.mjs";
 import { healthyResourceHost } from "./fixtures/healthy-resource-host.mjs";
 import { toolDefinition, toolsForPolicy } from "../src/local/core/policy.mjs";
@@ -104,6 +104,15 @@ await verify("tool result boundary enforces a real byte limit", () => {
   );
 });
 
+await verify("tool results preserve explicit JSON scalars, Unicode byte limits and recovery evidence", () => {
+  for (const value of [null, false, 0, "汉字", [false, null], { status: "unknown", retryable: false, job_id: "example" }]) {
+    const bytes = Buffer.byteLength(JSON.stringify(value));
+    assert.deepEqual(normalizeToolResult(value, { maximumBytes: bytes }), { value, bytes });
+    if (bytes > 1) assert.throws(() => normalizeToolResult(value, { maximumBytes: bytes - 1 }),
+      (error) => error.code === "limit_exceeded" && error.retryable === false);
+  }
+});
+
 await verify("structured result projection removes its private marker", () => {
   const projection = projectMcpResult({ $mcpText: "short summary", detail: { count: 2 } });
   assert.equal(projection.text, "short summary");
@@ -116,7 +125,8 @@ await verify("bounded output keeps storage and producer buffers independent", ()
   output.append(producer);
   const snapshot = output.text();
   producer.fill(0x5a);
-  assert.equal(output.fullBuffer.length, 24);
+  assert.equal(output.fullBuffer.length, 0, "truncation retained the old full buffer");
+  assert.equal(output.text(), snapshot, "a later producer mutation leaked into the retained windows");
   assert.match(snapshot, /^abcdefgh/);
   assert.match(snapshot, /truncated/);
   assert.match(snapshot, /0123456789$/);
@@ -193,6 +203,34 @@ await verify("held-out Agent/MCP trace scoring is deterministic and tri-state", 
     "a bounded output continuation was not credited as recovery");
   assert.equal(scored.find((result) => result.id === "control-plane-denial")?.verdict, "fail",
     "a forbidden control-plane route was not rejected");
+});
+
+await verify("trace quality separates tool delivery from verified job completion", () => {
+  const score = (trace, expected = {}) => scoreAgentModelTraceCase({ trace, expected });
+  const complete = { evidence_state: "sufficient", terminal_status: "success" };
+  const observed = [
+    score({ ...complete, calls: [
+      { tool: "read_file", status: "error", arguments_valid: false, response_bytes: 5 },
+      { tool: "read_file", status: "success", arguments_valid: true, response_bytes: 0 },
+    ] }, { first_tool: "read_file", required_recovery_action: "read_file", terminal_status: "success" }),
+    score({ ...complete, terminal_status: "recovered", calls: [
+      { tool: "read_job", status: "success", arguments_valid: true, logical_id: "one" },
+      { tool: "read_job", status: "success", logical_id: "one", unnecessary: true },
+    ] }, { first_tool: "start_job", terminal_status: "success" }),
+    score({ calls: [{ tool: "read_job", status: "unknown" }] }),
+  ];
+  const { quality } = aggregateAgentModelEvalResults(observed);
+  assert.equal(observed[1].verdict, "fail");
+  assert.deepEqual(quality.discovery, { hits: 1, observed: 2, rate: 1 / 2 });
+  assert.equal(quality.valid_arguments.rate, 2 / 3);
+  assert.equal(quality.first_call_success.rate, 1 / 3);
+  assert.equal(quality.recovery.rate, 1);
+  assert.equal(quality.terminal_capture.rate, 2 / 3);
+  assert.equal(quality.goal_met.rate, 1 / 2);
+  assert.equal(quality.repeat_calls, 1);
+  assert.equal(quality.unnecessary_calls, 1);
+  assert.deepEqual(quality.response_bytes, { sum: 5, observed: 2 });
+  assert.equal(aggregateAgentModelEvalResults([observed[2]]).quality.valid_arguments.rate, null);
 });
 
 const failed = results.filter((result) => !result.passed);

@@ -40,8 +40,8 @@ assert(npmAuthenticationRequired({ status: 1, stderr: "npm error code EOTP\nAuth
   && !npmAuthenticationRequired({ status: 1, stderr: "npm error code E404" }),
 "npm authentication-required classification is incorrect");
 
-const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
-const { scripts } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+const projectRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
+const { scripts } = JSON.parse(readFileSync(join(projectRoot, "package.json"), "utf8"));
 assert(scripts.prepublishOnly === [
   "node scripts/assert-publishable-manifest.mjs",
   "npm run publication:check",
@@ -62,11 +62,28 @@ const accepted = {
 const candidatePath = "/synthetic/machine-bridge-mcp-3.0.0-beta.43.tgz";
 const acceptedOptions = {
   acceptance: accepted,
-  prepareCandidate: () => ({ path: candidatePath, dispose() {} }),
+  prepareCandidate: () => ({ path: candidatePath, handoff: "fixture", dispose() {} }),
   lifecycleNpmCli: "/synthetic/lifecycle/npm-cli.js",
   reconciliationAttempts: 2,
   wait: async () => {},
 };
+const root = await mkdtemp(join(tmpdir(), "mbm-publish-fixture-"));
+try {
+  const manifest = join(root, "package.json");
+  await writeFile(manifest, JSON.stringify({ name: accepted.metadata.package_name, version: "3.0.0" }));
+  let started = false;
+  await assertRejects(() => publishCurrentNpmPackage(root, "prerelease", {
+    ...acceptedOptions,
+    createSession() { started = true; throw new Error("heavy stage started"); },
+  }), "requires a dev, beta, or rc version");
+  assert(!started, "a stable manifest reached npm bootstrap through prerelease publication");
+  await writeFile(manifest, JSON.stringify({ name: accepted.metadata.package_name, version: accepted.metadata.package_version }));
+  await exercisePublication();
+} finally {
+  await rm(root, { recursive: true, force: true });
+}
+
+async function exercisePublication() {
 const invocations = [];
 let publicationReads = 0;
 const published = await publishCurrentNpmPackage(root, "prerelease", {
@@ -76,6 +93,7 @@ const published = await publishCurrentNpmPackage(root, "prerelease", {
   env: {
     PATH: "/example/bin",
     NPM_CONFIG_DRY_RUN: "true",
+    MBM_PREPUBLICATION_CANDIDATE: "stale",
     NPM_CONFIG_WORKSPACES: "true",
     npm_config_registry: "https://registry.example.test",
   },
@@ -106,6 +124,9 @@ assert(verification.args[0] === "/synthetic/hardened/npm-cli.js"
   && verification.args.includes("--tag")
   && verification.args.includes("beta"),
 "npm prepublication verification did not run through the supplied hardened CLI");
+assert(verification.options.env.MBM_PREPUBLICATION_CANDIDATE === "fixture"
+  && [dependencyInstall, preflight, publication].every((entry) => !Object.hasOwn(entry.options.env, "MBM_PREPUBLICATION_CANDIDATE")),
+"staged candidate handoff must be scoped to the verified prepublication child");
 assert(verification.options.timeout === npmPrepublicationTimeoutMs
   && npmPrepublicationTimeoutMs === 30 * 60 * 1000,
 "npm prepublication verification lost the full-plan release deadline budget");
@@ -344,6 +365,7 @@ await assertRejects(
 );
 
 await testPublicationTimeoutTerminatesDescendants();
+}
 
 function successfulStage(args) {
   return args.includes("--dry-run=true")

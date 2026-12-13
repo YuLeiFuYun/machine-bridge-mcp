@@ -1,14 +1,7 @@
-import os from "node:os";
-import process from "node:process";
+import { HOME_PATHS } from "../src/local/core/log-home-paths.mjs";
 import { sanitizePortableLogText } from "../src/shared/log-redaction.mjs";
 
 const EVENT_NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,79}$/;
-
-const HOME_PATHS = [...new Set([
-  process.env.HOME,
-  process.env.USERPROFILE,
-  safeHomeDirectory(),
-].filter((value) => typeof value === "string" && value.length > 1))];
 
 export function releaseDiagnostic(value, maxChars = 1000) {
   return sanitizePortableLogText(value, { maxChars, homePaths: HOME_PATHS }).trim();
@@ -34,8 +27,4 @@ export function releaseCommandFailure(command, args, result, options = {}) {
     result?.error?.message,
   ].filter(Boolean).join("\n"), options.maxChars || 1000);
   return `${label} failed${detail ? `: ${detail}` : ""}`;
-}
-
-function safeHomeDirectory() {
-  try { return os.homedir(); } catch { return ""; }
 }

@@ -1,4 +1,6 @@
 import { recordMatchesAuthorityRevocation, type AuthorityRevocation } from "../../shared/authority-revocation.mjs";
+import { subscriptionCompleteResult } from "../../shared/mcp-protocol.mjs";
+import { eventStreamResponse, SSE_QUEUE, SseFrames } from "./sse-frames.ts";
 import relayContract from "../../shared/relay-contract.json" with { type: "json" };
 
 type OpenSubscriptionInput = Readonly<{
@@ -9,6 +11,8 @@ type OpenSubscriptionInput = Readonly<{
     familyId: string;
   }>;
   requestKey?: string;
+  requestId: string | number;
+  serverInfo: Record<string, unknown>;
   requestSignal: AbortSignal;
   acknowledged: Record<string, unknown>;
   initialMessages: readonly Record<string, unknown>[];
@@ -36,6 +40,10 @@ export class McpSubscriptionRegistry {
 
   snapshot(accountId: string) {
     return this.capacity.snapshot(accountId);
+  }
+
+  owns(requestKey: string): boolean {
+    return this.cancelByRequestKey.has(requestKey);
   }
 
   cancelRequest(requestKey?: string): boolean {
@@ -103,9 +111,10 @@ export class McpSubscriptionRegistry {
         input.initialMessages,
         controller.signal,
         release,
+        input.requestId, input.serverInfo,
       );
       if (!released) {
-        leaseTimer = setTimeout(() => cancelWithReason("subscription lease expired"), this.leaseMs);
+        leaseTimer = setTimeout(() => controller.abort(LEASE_EXPIRED), this.leaseMs);
       }
       // This records only that the server successfully constructed an open
       // subscription response. It cannot prove that an external client read
@@ -171,72 +180,65 @@ export class McpSubscriptionCapacity {
 // gives the client the only freshness edge available within that deployment; this
 // bounded lease prevents an unobservable HTTP disconnect from pinning stream capacity.
 export const MCP_TOOL_LIST_SUBSCRIPTION_LEASE_MS = Math.max(1_000, Number(relayContract.streamHeartbeatMs) * 2);
+const LEASE_EXPIRED = Symbol("subscription lease expired");
+
 export function closedSubscriptionResponse(
   acknowledged: Record<string, unknown>,
   completed: Record<string, unknown>,
 ): Response {
-  const encoder = new TextEncoder();
-  const body = new ReadableStream<Uint8Array>({
-    start(controller) {
-      controller.enqueue(encoder.encode(sseMessage(acknowledged)));
-      controller.enqueue(encoder.encode(sseMessage(completed)));
-      controller.close();
+  let frames: SseFrames;
+  return eventStreamResponse(new ReadableStream<Uint8Array>({
+    start(target) {
+      frames = new SseFrames(target, [acknowledged]);
+      frames.finish(completed);
     },
-  });
-  return eventStreamResponse(body);
+    pull() { frames.drain(); },
+    cancel() { frames.stop(false); },
+  }, SSE_QUEUE));
 }
 
 export function openSubscriptionResponse(
   acknowledged: Record<string, unknown>,
   initialMessages: readonly Record<string, unknown>[],
   signal: AbortSignal,
-  onClose: () => void = () => {},
+  onClose: () => void,
+  requestId: string | number,
+  serverInfo: Record<string, unknown>,
 ): Response {
-  const encoder = new TextEncoder();
-  let writable = true;
+  let frames: SseFrames;
   let finalized = false;
-  let removeAbort = () => {};
   const finalize = () => {
     if (finalized) return;
     finalized = true;
+    signal.removeEventListener("abort", abort);
     try { onClose(); } catch { /* Subscription accounting cleanup must not corrupt stream settlement. */ }
+  };
+  const abort = () => {
+    try {
+      // Only an intentional lease expiry has a live, authorized recipient.
+      // Never send more data after a peer disconnect or authority revocation.
+      if (signal.reason === LEASE_EXPIRED) {
+        frames.finish({
+          jsonrpc: "2.0", method: "notifications/cancelled",
+          params: { requestId, _meta: { "io.modelcontextprotocol/subscriptionId": requestId } },
+        }, { jsonrpc: "2.0", id: requestId, result: subscriptionCompleteResult(requestId, serverInfo) });
+      } else frames.stop(true);
+    } finally { finalize(); }
   };
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
-      controller.enqueue(encoder.encode(sseMessage(acknowledged)));
-      for (const message of initialMessages) controller.enqueue(encoder.encode(sseMessage(message)));
-      const abort = () => {
-        if (!writable) return;
-        writable = false;
-        try { controller.close(); } catch { /* The client already closed the subscription stream. */ }
-        finalize();
-      };
-      signal.addEventListener("abort", abort, { once: true });
-      removeAbort = () => signal.removeEventListener("abort", abort);
+      frames = new SseFrames(controller, signal.aborted ? [] : [acknowledged, ...initialMessages]);
       if (signal.aborted) abort();
+      else {
+        signal.addEventListener("abort", abort, { once: true });
+        frames.drain();
+      }
     },
+    pull() { frames.drain(); },
     cancel() {
-      if (!writable) return;
-      writable = false;
-      removeAbort();
+      frames.stop(false);
       finalize();
     },
-  });
+  }, SSE_QUEUE);
   return eventStreamResponse(body);
-}
-
-function eventStreamResponse(body: ReadableStream<Uint8Array>): Response {
-  return new Response(body, {
-    status: 200,
-    headers: {
-      "content-type": "text/event-stream; charset=utf-8",
-      "cache-control": "no-store, no-transform",
-      "x-accel-buffering": "no",
-      "x-content-type-options": "nosniff",
-    },
-  });
-}
-
-function sseMessage(message: unknown): string {
-  return `event: message\ndata: ${JSON.stringify(message)}\n\n`;
 }

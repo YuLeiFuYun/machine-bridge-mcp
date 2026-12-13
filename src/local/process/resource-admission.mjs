@@ -69,6 +69,7 @@ export class ResourceCoordinator {
     const waiter = createResourceWaiter(this.waitersDir, coordinatedRequest, waitMs, this.now());
     let lastDecision = null;
     let retryAttempt = 0;
+    let waiterRemoved = false;
     try {
       while (true) {
         const changeSignal = resourceChangeSignal(this);
@@ -91,12 +92,30 @@ export class ResourceCoordinator {
           const waiters = this.pruneAndReadWaiters(processStarts);
           const evaluate = resourceCoordinatorEvaluator(this.evaluate, processParents, waiter.owner.pid);
           const decision = evaluate(enrichedHost, leases, effectiveRequest, this.now(), waiter);
-          const selected = selectedResourceWaiter(waiters, leases, enrichedHost, evaluate, this.now());
+          // A blocked requester cannot win. Still validate/prune ownership under
+          // lock, but do not rank the entire queue just to reject this caller.
+          const selected = decision.admitted ? selectedResourceWaiter(waiters, leases, enrichedHost, evaluate, this.now()) : null;
           if (!decision.admitted || selected?.waiter_id !== waiter.waiter_id) {
             return { decision: decision.admitted ? { ...decision, admitted: false, reason: "fairness_wait" } : decision, lease: null };
           }
+          if (selected.token !== waiter.token) throw new Error("resource waiter ownership changed before admission");
           const lease = this.createLease(decision.reservation ? { ...effectiveRequest, ...decision.reservation } : effectiveRequest, options.cwd);
-          removeResourceWaiter(this.waitersDir, waiter);
+          try {
+            waiterRemoved = removeResourceWaiter(this.waitersDir, waiter);
+            if (!waiterRemoved) throw new Error("resource waiter changed during admission");
+          } catch (error) {
+            // Do not recursively acquire this transaction lock. A replacement
+            // generation must survive even if our provisional lease cannot.
+            try {
+              const { lease_id, token } = lease;
+              if (!removeOwnedJsonFileSync(this.leasePath(lease_id), { lease_id, token, bound_at: null }, { maxBytes: 32 * 1024 })) {
+                throw new Error("provisional resource lease changed before compensation");
+              }
+            } catch (cleanup) {
+              throw new AggregateError([error, cleanup], "resource waiter removal and provisional lease compensation failed");
+            }
+            throw error;
+          }
           return { decision, lease };
         }, Math.min(PROCESS_OWNERSHIP_LOCK_WAIT_MS, Math.max(500, waitMs - (performance.now() - started))));
         lastDecision = result.decision;
@@ -112,8 +131,12 @@ export class ResourceCoordinator {
         retryAttempt += 1;
         await waitForResourceChange(changeSignal, delay, this.sleep, options.signal);
       }
-    } finally {
-      if (removeResourceWaiter(this.waitersDir, waiter)) signalResourceChange(this);
+    } catch (error) {
+      if (!waiterRemoved) {
+        try { if (removeResourceWaiter(this.waitersDir, waiter)) signalResourceChange(this); }
+        catch (cleanup) { throw new AggregateError([error, cleanup], "resource admission and waiter cleanup failed"); }
+      }
+      throw error;
     }
   }
   async snapshot(options = {}) {

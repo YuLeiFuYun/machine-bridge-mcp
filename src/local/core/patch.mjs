@@ -6,10 +6,52 @@ const END = "*** End Patch";
 
 const SECTION_PREFIXES = ["*** Add File: ", "*** Update File: ", "*** Delete File: "];
 
-const MAX_SPLICE_INSERTIONS = 8192;
+export const MAX_PATCH_BYTES = 5 * 1024 * 1024;
+const PATCH_LIMITS = Object.freeze({
+  operations: 256, paths: 256, hunks: 4096, envelopeLines: 512 * 1024,
+  readBytes: 3 * 32 * 1024 * 1024, writeBytes: 32 * 1024 * 1024,
+  sourceLines: 8 * 1024 * 1024, candidates: 16 * 1024 * 1024,
+  comparisons: 10_000_000, matchUnits: 128 * 1024 * 1024,
+});
 
-export function parsePatchEnvelope(input) {
-  const text = String(input ?? "").replaceAll("\r\n", "\n");
+// Limits are process-local configuration for smaller fixtures, never tool arguments.
+// All stages of a single patch share these counters, including precommit and backup reads.
+export function patchWorkBudget(overrides = {}, check = () => {}) {
+  const limits = { ...PATCH_LIMITS };
+  for (const [key, value] of Object.entries(overrides)) {
+    if (!Object.hasOwn(limits, key) || !Number.isSafeInteger(value) || value < 0 || value > limits[key]) {
+      throw new RangeError("invalid patch budget");
+    }
+    limits[key] = value;
+  }
+  const remaining = { ...limits };
+  let ticks = 0;
+  function ensure(dimension, units) {
+    if (units > remaining[dimension]) {
+      throw new BridgeError("limit_exceeded", "patch exceeded its shared work budget", {
+        details: { reason: "patch_complexity_limit", dimension, maximum: limits[dimension] },
+      });
+    }
+  }
+  function charge(dimension, units = 1) {
+    if (++ticks % 2048 === 0) check();
+    ensure(dimension, units);
+    remaining[dimension] -= units;
+  }
+  return { charge, check, reserveValidationReads() {
+    ensure("readBytes", 2 * (limits.readBytes - remaining.readBytes));
+  } };
+}
+
+export function parsePatchEnvelope(input, budget = patchWorkBudget()) {
+  const raw = String(input ?? "");
+  if (Buffer.byteLength(raw) > MAX_PATCH_BYTES) throw new BridgeError("limit_exceeded", "patch exceeds maximum size", {
+    details: { reason: "patch_limit", maximum_bytes: MAX_PATCH_BYTES },
+  });
+  budget.check();
+  budget.charge("envelopeLines");
+  for (let pos = raw.indexOf("\n"); pos !== -1; pos = raw.indexOf("\n", pos + 1)) budget.charge("envelopeLines");
+  const text = raw.replaceAll("\r\n", "\n");
   const lines = text.split("\n");
   if (lines[0] !== BEGIN) throw new BridgeError("invalid_request", `patch must start with ${BEGIN}`, { details: { reason: "missing_begin_marker" } });
   const endIndex = lines.lastIndexOf(END);
@@ -32,13 +74,15 @@ export function parsePatchEnvelope(input) {
           ? "delete"
           : "";
     if (!kind) throw new BridgeError("invalid_request", `invalid patch section header at line ${index + 1}`, { details: { reason: "invalid_section_header", line: index + 1 } });
+    budget.charge("operations");
+    budget.charge("paths");
     const prefix = SECTION_PREFIXES[kind === "add" ? 0 : kind === "update" ? 1 : 2];
     const path = header.slice(prefix.length).trim();
     if (!path) throw new BridgeError("invalid_request", `patch ${kind} path is empty`, { details: { reason: "empty_path", operation: kind } });
     index += 1;
 
     if (kind === "add") {
-      const parsedAdd = parseAddedFileContent(lines, index, endIndex);
+      const parsedAdd = parseAddedFileContent(lines, index, endIndex, budget);
       index = parsedAdd.nextIndex;
       operations.push({ kind, path, content: parsedAdd.content });
       continue;
@@ -54,6 +98,7 @@ export function parsePatchEnvelope(input) {
 
     let moveTo = "";
     if (lines[index]?.startsWith("*** Move to: ")) {
+      budget.charge("paths");
       moveTo = lines[index].slice("*** Move to: ".length).trim();
       if (!moveTo) throw new BridgeError("invalid_request", "move destination is empty", { details: { reason: "empty_move_destination" } });
       index += 1;
@@ -65,6 +110,7 @@ export function parsePatchEnvelope(input) {
         continue;
       }
       if (!lines[index].startsWith("@@")) throw new BridgeError("invalid_request", `update hunk must start with @@ at line ${index + 1}`, { details: { reason: "missing_hunk_header", line: index + 1 } });
+      budget.charge("hunks");
       const headerText = lines[index].slice(2).trim();
       index += 1;
       const hunkLines = [];
@@ -73,6 +119,7 @@ export function parsePatchEnvelope(input) {
         if (!line || ![" ", "+", "-"].includes(line[0])) {
           throw new BridgeError("invalid_request", `invalid update line prefix at line ${index + 1}`, { details: { reason: "invalid_update_line", line: index + 1 } });
         }
+        if (index % 2048 === 0) budget.check();
         hunkLines.push({ type: line[0], text: line.slice(1) });
         index += 1;
       }
@@ -104,16 +151,36 @@ export function parsePatchEnvelope(input) {
  * terminator. Mixed CRLF/LF files therefore retain their per-line style instead of falling
  * back to LF, and a missing final newline remains missing.
  */
-export function applyUpdateHunks(content, hunks, maximumPaddingBytes = Infinity) {
-  let { lines, terminators } = splitLinesWithTerminators(String(content));
+export function applyUpdateHunks(content, hunks, maximumPaddingBytes = Infinity, budget = patchWorkBudget()) {
+  const { lines, terminators } = splitLinesWithTerminators(String(content), budget);
   const defaultEol = preferredLineEnding(terminators);
+  const output = [];
   let searchFrom = 0;
   let paddingBytes = 0;
-
+  let outputBytes = 0;
+  // Later hunks cannot revisit a replacement. Emit each untouched run and replacement
+  // once, rather than shifting the rest of the source twice on every edit.
+  function emit(line, ending, delta = 0) {
+    const shift = delta && line.trim() ? Math.max(delta, -leadingSpaces(line)) : 0;
+    paddingBytes += Math.max(0, shift);
+    if (paddingBytes > maximumPaddingBytes) {
+      throw new BridgeError("limit_exceeded", "patched file exceeds maximum size after indentation adjustment", {
+        details: { reason: "write_limit", maximum_bytes: maximumPaddingBytes },
+      });
+    }
+    const bytes = Buffer.byteLength(line) + shift + ending.length;
+    outputBytes += bytes;
+    if (outputBytes > MAX_PATCH_BYTES) throw new BridgeError("limit_exceeded", "patched file exceeds maximum size", {
+      details: { reason: "write_limit", maximum_bytes: MAX_PATCH_BYTES },
+    });
+    budget.charge("writeBytes", bytes);
+    output.push((shift ? shiftLineIndent(line, shift) : line) + ending);
+  }
   for (const [hunkIndex, hunk] of hunks.entries()) {
+    budget.check();
     const oldLines = hunk.lines.filter((line) => line.type !== "+").map((line) => line.text);
     const rawNewLines = hunk.lines.filter((line) => line.type !== "-").map((line) => line.text);
-    const { matches, indentDeltas } = findSequenceMatches(lines, oldLines, searchFrom);
+    const { matches, indentDeltas } = findSequenceMatches(lines, oldLines, searchFrom, budget);
     if (matches.length === 0) {
       throw new BridgeError("conflict", "patch context did not match current file state", { details: { reason: "context_not_found", hunk: hunkIndex + 1 } });
     }
@@ -122,53 +189,33 @@ export function applyUpdateHunks(content, hunks, maximumPaddingBytes = Infinity)
     }
     const at = matches[0];
     const delta = indentDeltas[0] || 0;
-    const newLines = delta === 0 ? rawNewLines : rawNewLines.map((line) => {
-      if (!line.trim()) return line;
-      if (delta > 0) {
-        // Later hunks start after these lines, so this padding survives in the result.
-        paddingBytes += delta;
-        if (paddingBytes > maximumPaddingBytes) {
-          throw new BridgeError("limit_exceeded", "patched file exceeds maximum size after indentation adjustment", {
-            details: { reason: "write_limit", maximum_bytes: maximumPaddingBytes },
-          });
-        }
-      }
-      return shiftLineIndent(line, delta);
-    });
+    for (let i = searchFrom; i < at; i++) emit(lines[i], terminators[i]);
     const removedTerminators = terminators.slice(at, at + oldLines.length);
-    const replacementTerminators = replacementLineTerminators({
-      removedTerminators, newLineCount: newLines.length, terminators, at, defaultEol,
+    const endings = replacementLineTerminators({
+      removedTerminators, newLineCount: rawNewLines.length, terminators, at, defaultEol,
     });
-    lines = replaceLineRange(lines, at, oldLines.length, newLines);
-    terminators = replaceLineRange(terminators, at, oldLines.length, replacementTerminators);
-    searchFrom = at + newLines.length;
+    for (const [i, line] of rawNewLines.entries()) emit(line, endings[i], delta);
+    searchFrom = at + oldLines.length;
   }
-
-  return lines.map((line, index) => `${line}${terminators[index]}`).join("");
+  for (let i = searchFrom; i < lines.length; i++) emit(lines[i], terminators[i]);
+  return output.join("");
 }
 
-function replaceLineRange(values, at, removed, replacement) {
-  // Avoid passing file contents as an engine-limited argument list for large hunks.
-  if (replacement.length > MAX_SPLICE_INSERTIONS) {
-    return values.slice(0, at).concat(replacement, values.slice(at + removed));
-  }
-  values.splice(at, removed, ...replacement);
-  return values;
-}
-
-function splitLinesWithTerminators(source) {
+function splitLinesWithTerminators(source, budget) {
   if (!source) return { lines: [""], terminators: [""] };
   const lines = [];
   const terminators = [];
   let lineStart = 0;
   for (let index = 0; index < source.length; index += 1) {
     if (source[index] !== "\n") continue;
+    budget.charge("sourceLines");
     const crlf = index > lineStart && source[index - 1] === "\r";
     lines.push(source.slice(lineStart, crlf ? index - 1 : index));
     terminators.push(crlf ? "\r\n" : "\n");
     lineStart = index + 1;
   }
   if (lineStart < source.length) {
+    budget.charge("sourceLines");
     lines.push(source.slice(lineStart));
     terminators.push("");
   }
@@ -218,38 +265,25 @@ function shiftLineIndent(line, delta) {
   return line.slice(remove);
 }
 
-const MAX_LINE_COMPARISONS = 10_000_000;
-
-function indexFirstLines(lines, minStart, maxStart, keyFn) {
-  const index = new Map();
-  for (let i = minStart; i <= maxStart; i += 1) {
-    const key = keyFn(lines[i]);
-    let bucket = index.get(key);
-    if (!bucket) { bucket = []; index.set(key, bucket); }
-    bucket.push(i);
-  }
-  return index;
-}
-
-function findSequenceMatches(lines, sequence, start) {
+function findSequenceMatches(lines, sequence, start, budget) {
   const matches = [];
   const indentDeltas = [];
   if (!sequence.length) return { matches, indentDeltas };
   const minStart = Math.max(0, start);
   const maxStart = lines.length - sequence.length;
   if (maxStart < minStart) return { matches, indentDeltas };
-  let comparisons = 0;
-  const checkBudget = () => {
-    comparisons += 1;
-    if (comparisons > MAX_LINE_COMPARISONS) {
-      throw new BridgeError("limit_exceeded", "patch search exceeded line comparison budget", {
-        details: { reason: "patch_complexity_limit", maximum_comparisons: MAX_LINE_COMPARISONS },
-      });
-    }
+  const checkBudget = (fileLine, patchLine) => {
+    budget.charge("comparisons");
+    budget.charge("matchUnits", fileLine.length + patchLine.length);
   };
   const collectMatches = (keyFn, matchAt) => {
-    const candidates = indexFirstLines(lines, minStart, maxStart, keyFn).get(keyFn(sequence[0])) || [];
-    for (const index of candidates) {
+    // A single key is queried per pass. Stream its candidates, charging even
+    // unsuccessful probes and stopping as soon as ambiguity is established.
+    const key = keyFn(sequence[0]);
+    for (let index = minStart; index <= maxStart; index++) {
+      budget.charge("candidates");
+      budget.charge("matchUnits", lines[index].length + Math.min(lines[index].length, key.length));
+      if (keyFn(lines[index]) !== key) continue;
       const delta = matchAt(index);
       if (delta === null) continue;
       matches.push(index);
@@ -261,7 +295,7 @@ function findSequenceMatches(lines, sequence, start) {
 
   if (collectMatches((line) => line, (index) => {
     for (let offset = 0; offset < sequence.length; offset += 1) {
-      checkBudget();
+      checkBudget(lines[index + offset], sequence[offset]);
       if (lines[index + offset] !== sequence[offset]) return null;
     }
     return 0;
@@ -269,7 +303,7 @@ function findSequenceMatches(lines, sequence, start) {
 
   if (collectMatches((line) => line.trimEnd(), (index) => {
     for (let offset = 0; offset < sequence.length; offset += 1) {
-      checkBudget();
+      checkBudget(lines[index + offset], sequence[offset]);
       if (lines[index + offset].trimEnd() !== sequence[offset].trimEnd()) return null;
     }
     return 0;
@@ -279,7 +313,7 @@ function findSequenceMatches(lines, sequence, start) {
     collectMatches((line) => line.trim(), (index) => {
       let expectedDelta = null;
       for (let offset = 0; offset < sequence.length; offset += 1) {
-        checkBudget();
+        checkBudget(lines[index + offset], sequence[offset]);
         const fileLine = lines[index + offset];
         const seqLine = sequence[offset];
         if (fileLine.trim() !== seqLine.trim()) return null;
@@ -300,7 +334,7 @@ function isSectionHeader(line) {
   return SECTION_PREFIXES.some((prefix) => line.startsWith(prefix));
 }
 
-function parseAddedFileContent(lines, startIndex, endIndex) {
+function parseAddedFileContent(lines, startIndex, endIndex, budget) {
   const contentLines = [];
   let index = startIndex;
   while (index < endIndex && !isSectionHeader(lines[index])) {
@@ -317,6 +351,8 @@ function parseAddedFileContent(lines, startIndex, endIndex) {
         details: { reason: "invalid_add_line", line: index + 1 },
       });
     }
+    // Each '+' is replaced by one LF. Charge before retaining or joining the lines.
+    budget.charge("writeBytes", Buffer.byteLength(line));
     contentLines.push(line.slice(1));
     index += 1;
   }

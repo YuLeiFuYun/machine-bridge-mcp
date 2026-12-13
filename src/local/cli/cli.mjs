@@ -13,7 +13,7 @@ import { createWorkspaceCommand } from "./workspace-profile-migration.mjs";
 import { generateAccountPassword } from "../state/account-admin.mjs";
 import { accountAdminClient, createAccountCommand, convergeRemoteConfiguration } from "./cli-account.mjs";
 import { classifyOperationalError, createLogger, sanitizeLogText } from "../core/log.mjs";
-import { runCf, runWrangler } from "../deploy/shell.mjs";
+import { runCf, runWrangler } from "../deploy/cloudflare-cli.mjs";
 import { runExecutable } from "../process/shell-exec.mjs";
 import { cfAuthenticationResult } from "../deploy/cf-project.mjs";
 import { runFullAccessTest } from "../runtime/full-access-probe.mjs";
@@ -73,6 +73,8 @@ const COMMAND_HANDLERS = new Map([
   ["job", localAdminCommands.jobCommand],
   ["uninstall", uninstallCommand],
 ]);
+
+export const CLI_COMMAND_NAMES = Object.freeze([...COMMAND_HANDLERS.keys()]);
 
 export async function main(argv = process.argv.slice(2), dependencies = {}) {
   const [command, rest] = normalizeCommand(argv);
@@ -401,7 +403,6 @@ async function stdioCommand(args) {
     resourceStatePath: state.paths.statePath,
     browserStateRoot: state.paths.stateRoot,
     serviceControlRoot: machineServiceControlRoot(),
-    deviceRootStatus: state.worker?.deviceIdentity ? deviceRootProviderStatus(state.worker.deviceIdentity) : null,
     // Stable catalogs are required by MCP 2026-07-28. --all-tools also
     // overrides a legacy MBM_PROGRESSIVE_TOOLS environment setting.
     progressiveTools: !args.allTools && (Boolean(args.progressive) || process.env.MBM_PROGRESSIVE_TOOLS === "1"),
@@ -417,6 +418,7 @@ async function clientConfigCommand(args) {
   if (!["all", "claude", "cursor", "codex", "generic"].includes(requested)) throw new Error("client must be all, claude, cursor, codex, or generic");
   const command = process.execPath;
   const argsList = [resolve(process.argv[1]), "stdio", "--workspace", workspace, "--profile", profile];
+  if (args.stateDir) argsList.push("--state-dir", resolve(stateRootFromArgs(args)));
   if (args.allTools) argsList.push("--all-tools");
   const jsonConfig = { mcpServers: { "machine-bridge": { command, args: argsList } } };
   const codex = `[mcp_servers.machine_bridge]\ncommand = ${JSON.stringify(command)}\nargs = ${JSON.stringify(argsList)}\n`;
@@ -793,12 +795,14 @@ Commands:
   start             Deploy/update Worker, take over autostart, run foreground daemon
   activate          Deploy/update Worker, replace autostart, start and verify background daemon
   stdio             Run a local MCP stdio server for Claude, Cursor, Codex, and compatible clients
-                    (--progressive, --all-tools)
-  client-config     Print stdio client configuration snippets (--client NAME, --progressive, --all-tools, --json)
+                    (--log-format text|json writes to stderr; --all-tools ignores legacy MBM_PROGRESSIVE_TOOLS=1)
+  client-config     Print stdio configuration (--client NAME, --state-dir DIR, --all-tools, --json)
   workspace show    Show remembered workspace
   workspace set     Re-select workspace; prompts with current/default path
+  workspace reset   Forget the selected workspace without deleting its files
   workspace migrate OLD NEW  Offline-migrate deployed profile/state identity before archiving or after an accidental move
   idle-sleep show|set MODE  Show/set activity, ac-continuous, or continuous; restart after set
+  autostart         Alias for service
   service status    Show autostart status
   service install   Install login autostart for remembered/current workspace
   service start     Ensure the installed autostart service is running (idempotent)
@@ -814,6 +818,15 @@ Commands:
   rotate-secrets    Rotate account-admin, device identity, and global token-version secrets
   account list|clients|revoke-client|add|role|enable|disable|rotate-password|remove
                     Manage remote accounts, trusted clients, and targeted revocation
+  job list          List retained local jobs
+  job read JOB_ID    Read job status and available results
+  job inspect JOB_ID Inspect local job details
+  job submit PLAN    Submit a JSON plan file
+  job cancel JOB_ID  Request cooperative cancellation
+  resource list     List registered local resources
+  resource add NAME FILE_PATH  Register a local file by alias
+  resource check NAME  Check the registered file
+  resource remove NAME Remove the alias without deleting the file
   resource generate-ssh-key NAME [PATH]
                     Generate/reuse an Ed25519 key locally and register its private file by alias
   browser status    Show browser-extension bridge and connection status

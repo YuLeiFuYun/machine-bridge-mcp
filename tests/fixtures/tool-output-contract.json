@@ -1,7 +1,7 @@
 {
   "generation": 1,
-  "note": "Top-level output fields observed from real tool invocations. Tools marked verified=false could not be executed in the offline audit harness, so their outputSchema deliberately claims no fields. Fields listed in conditional appear only in that case; fields listed in stdio_injected are added by the progressive stdio transport, not by the tool itself. Regenerate with scripts/generate-tool-output-schemas.mjs --observe.",
-  "verified": 40,
+  "note": "Top-level successful outputs only. offline_service_projection uses real service and transport projections with synthetic browser, native or Computer Use backends, not a live device. offline_job_manager uses temporary staged, cancelled and queued records with runner dispatch disabled. Conditional fields are optional; stdio_injected fields are not advertised. Regenerate these projections with --observe-automation.",
+  "verified": 55,
   "total": 55,
   "tools": {
     "agent_context": {
@@ -60,36 +60,202 @@
       ]
     },
     "browser_action": {
-      "verified": false,
-      "properties": {}
+      "verified": true,
+      "evidence": "offline_service_projection",
+      "properties": {
+        "tab_id": "integer",
+        "window_id": "integer",
+        "title": "string",
+        "url": "string",
+        "status": "string",
+        "tab_metadata_verified": "boolean",
+        "value_source": "string",
+        "value_exposed": "boolean",
+        "ok": "boolean",
+        "element": "object",
+        "input_mode": "string",
+        "trusted_input_fallback": "boolean"
+      },
+      "conditional": [
+        "tab_id",
+        "window_id",
+        "title",
+        "url",
+        "status",
+        "tab_metadata_verified",
+        "value_source",
+        "value_exposed",
+        "ok",
+        "element",
+        "input_mode",
+        "trusted_input_fallback"
+      ],
+      "required": []
     },
     "browser_fill_form": {
-      "verified": false,
-      "properties": {}
+      "verified": true,
+      "evidence": "offline_service_projection",
+      "properties": {
+        "ok": "boolean",
+        "fields": "array",
+        "submitted": "boolean",
+        "values_exposed": "boolean",
+        "tab_id": "integer",
+        "window_id": "integer",
+        "title": "string",
+        "url": "string",
+        "status": "string",
+        "tab_metadata_verified": "boolean"
+      },
+      "conditional": [
+        "ok",
+        "fields",
+        "submitted",
+        "values_exposed",
+        "tab_id",
+        "window_id",
+        "title",
+        "url",
+        "status",
+        "tab_metadata_verified"
+      ],
+      "required": []
     },
     "browser_get_source": {
-      "verified": false,
-      "properties": {}
+      "verified": true,
+      "evidence": "offline_service_projection",
+      "properties": {
+        "tab_id": "integer",
+        "title": "string",
+        "url": "string",
+        "frames": "array",
+        "returned_bytes": "integer",
+        "max_bytes": "integer",
+        "frames_truncated": "boolean",
+        "untrusted_content_notice": "string"
+      },
+      "conditional": [
+        "tab_id",
+        "title",
+        "url",
+        "returned_bytes",
+        "max_bytes",
+        "frames_truncated",
+        "untrusted_content_notice"
+      ],
+      "required": [
+        "frames"
+      ]
     },
     "browser_inspect_page": {
-      "verified": false,
-      "properties": {}
+      "verified": true,
+      "evidence": "offline_service_projection",
+      "properties": {
+        "tab_id": "integer",
+        "title": "string",
+        "url": "string",
+        "frames": "array",
+        "total_elements": "integer",
+        "max_elements": "integer",
+        "frames_truncated": "boolean",
+        "selection": "object",
+        "untrusted_content_notice": "string",
+        "som_marks": "array"
+      },
+      "conditional": [
+        "tab_id",
+        "title",
+        "url",
+        "total_elements",
+        "max_elements",
+        "frames_truncated",
+        "selection",
+        "untrusted_content_notice",
+        "som_marks"
+      ],
+      "required": [
+        "frames"
+      ]
     },
     "browser_list_tabs": {
-      "verified": false,
-      "properties": {}
+      "verified": true,
+      "evidence": "offline_service_projection",
+      "properties": {
+        "tabs": "array"
+      },
+      "conditional": [],
+      "required": [
+        "tabs"
+      ]
     },
     "browser_manage_tabs": {
-      "verified": false,
-      "properties": {}
+      "verified": true,
+      "evidence": "offline_service_projection",
+      "properties": {
+        "action": "string",
+        "tab_id": "integer",
+        "window_id": "integer",
+        "title": "string",
+        "url": "string",
+        "status": "string",
+        "tab_owner": "string",
+        "owned_by_caller": "boolean",
+        "closed": "boolean"
+      },
+      "conditional": [
+        "action",
+        "tab_id",
+        "window_id",
+        "title",
+        "url",
+        "status",
+        "tab_owner",
+        "owned_by_caller",
+        "closed"
+      ],
+      "required": []
     },
     "browser_network_log": {
-      "verified": false,
-      "properties": {}
+      "verified": true,
+      "evidence": "offline_service_projection",
+      "properties": {
+        "tab_id": "integer",
+        "total_buffered": "integer",
+        "returned": "integer",
+        "truncated": "boolean",
+        "cleared": "boolean",
+        "entries": "array"
+      },
+      "conditional": [
+        "tab_id",
+        "total_buffered",
+        "returned",
+        "truncated",
+        "cleared"
+      ],
+      "required": [
+        "entries"
+      ]
     },
     "browser_screenshot": {
-      "verified": false,
-      "properties": {}
+      "verified": true,
+      "evidence": "offline_service_projection",
+      "properties": {
+        "tab_id": "integer",
+        "url": "string",
+        "title": "string",
+        "tab_metadata_verified": "boolean",
+        "mime_type": "string"
+      },
+      "conditional": [
+        "url",
+        "title",
+        "tab_metadata_verified"
+      ],
+      "required": [
+        "tab_id",
+        "mime_type"
+      ]
     },
     "browser_status": {
       "verified": true,
@@ -178,12 +344,56 @@
       ]
     },
     "browser_upload_files": {
-      "verified": false,
-      "properties": {}
+      "verified": true,
+      "evidence": "offline_service_projection",
+      "properties": {
+        "ok": "boolean",
+        "file_count": "integer",
+        "element": "object",
+        "values_exposed": "boolean",
+        "tab_id": "integer",
+        "window_id": "integer",
+        "title": "string",
+        "url": "string",
+        "status": "string",
+        "tab_metadata_verified": "boolean",
+        "resource_names": "array",
+        "resource_contents_exposed": "boolean"
+      },
+      "conditional": [
+        "ok",
+        "file_count",
+        "element",
+        "values_exposed",
+        "tab_id",
+        "window_id",
+        "title",
+        "url",
+        "status",
+        "tab_metadata_verified",
+        "resource_names",
+        "resource_contents_exposed"
+      ],
+      "required": []
     },
     "browser_wait": {
-      "verified": false,
-      "properties": {}
+      "verified": true,
+      "evidence": "offline_service_projection",
+      "properties": {
+        "ok": "boolean",
+        "tab_id": "integer",
+        "title": "string",
+        "url": "string",
+        "condition": "object"
+      },
+      "conditional": [
+        "ok",
+        "tab_id",
+        "title",
+        "url",
+        "condition"
+      ],
+      "required": []
     },
     "cancel_job": {
       "verified": true,
@@ -191,6 +401,7 @@
         "job_id": "string",
         "name": "string",
         "status": "string",
+        "main_outcome": "string",
         "created_at": "string",
         "started_at": "null",
         "finished_at": "unknown",
@@ -211,6 +422,7 @@
         "dependency_total": "integer",
         "dependency_pending_count": "integer",
         "cancellation_requested": "boolean",
+        "cancellation_outcome": "string",
         "cleanup_will_run": "boolean",
         "execution_started": "boolean",
         "already_finished": "boolean",
@@ -226,6 +438,7 @@
         "job_id",
         "name",
         "status",
+        "main_outcome",
         "created_at",
         "started_at",
         "finished_at",
@@ -245,16 +458,84 @@
         "artifact_cleanup_error_class",
         "dependency_total",
         "dependency_pending_count",
-        "cancellation_requested"
-      ]
+        "cancellation_requested",
+        "cancellation_outcome"
+      ],
+      "evidence": "offline_job_manager"
     },
     "computer_act": {
-      "verified": false,
-      "properties": {}
+      "verified": true,
+      "evidence": "offline_service_projection",
+      "properties": {
+        "surface": "string",
+        "action": "string",
+        "snapshot_id": "string",
+        "dispatch_status": "string",
+        "effect_status": "string",
+        "verification": "object",
+        "observed_diff": "unknown",
+        "post_snapshot_id": "unknown",
+        "post_observation_detail": "string",
+        "post_screenshot_policy": "string",
+        "post_screenshot_included": "boolean",
+        "post_observation": "unknown",
+        "continuation": "object",
+        "retry_guidance": "object",
+        "dispatch": "unknown",
+        "recovery": "string",
+        "dispatch_error": "string",
+        "post_observation_error": "string"
+      },
+      "conditional": [
+        "verification",
+        "observed_diff",
+        "post_snapshot_id",
+        "post_observation_detail",
+        "post_screenshot_policy",
+        "post_screenshot_included",
+        "post_observation",
+        "continuation",
+        "retry_guidance",
+        "dispatch",
+        "recovery",
+        "dispatch_error",
+        "post_observation_error"
+      ],
+      "required": [
+        "surface",
+        "action",
+        "snapshot_id",
+        "dispatch_status",
+        "effect_status"
+      ]
     },
     "computer_observe": {
-      "verified": false,
-      "properties": {}
+      "verified": true,
+      "evidence": "offline_service_projection",
+      "properties": {
+        "snapshot_id": "string",
+        "surface": "string",
+        "captured_at": "string",
+        "document_epoch": "string",
+        "target": "object",
+        "capture": "object",
+        "capabilities": "object",
+        "semantic": "object",
+        "set_of_marks": "array"
+      },
+      "conditional": [
+        "captured_at",
+        "document_epoch",
+        "target",
+        "capture",
+        "capabilities",
+        "semantic",
+        "set_of_marks"
+      ],
+      "required": [
+        "surface",
+        "snapshot_id"
+      ]
     },
     "diagnose_runtime": {
       "verified": true,
@@ -487,8 +768,29 @@
       ]
     },
     "inspect_local_application": {
-      "verified": false,
-      "properties": {}
+      "verified": true,
+      "evidence": "offline_service_projection",
+      "properties": {
+        "application": "string",
+        "process_name": "string",
+        "platform": "string",
+        "accessibility_permission_required": "boolean",
+        "frontmost": "boolean",
+        "elements": "array",
+        "truncated": "boolean",
+        "menus_included": "boolean"
+      },
+      "conditional": [
+        "application",
+        "process_name",
+        "platform",
+        "accessibility_permission_required",
+        "frontmost",
+        "elements",
+        "truncated",
+        "menus_included"
+      ],
+      "required": []
     },
     "kill_process": {
       "verified": true,
@@ -674,12 +976,60 @@
       ]
     },
     "open_local_application": {
-      "verified": false,
-      "properties": {}
+      "verified": true,
+      "evidence": "offline_service_projection",
+      "properties": {
+        "application": "string",
+        "resolved_application": "string",
+        "target": "string",
+        "platform": "string",
+        "code": "integer",
+        "stdout": "string",
+        "stderr": "string",
+        "stdout_truncated_bytes": "integer",
+        "stderr_truncated_bytes": "integer"
+      },
+      "conditional": [
+        "application",
+        "resolved_application",
+        "target",
+        "platform",
+        "code",
+        "stdout",
+        "stderr",
+        "stdout_truncated_bytes",
+        "stderr_truncated_bytes"
+      ],
+      "required": []
     },
     "operate_local_application": {
-      "verified": false,
-      "properties": {}
+      "verified": true,
+      "evidence": "offline_service_projection",
+      "properties": {
+        "application": "string",
+        "process_name": "string",
+        "action": "string",
+        "selector": "unknown",
+        "value_source": "string",
+        "value_exposed": "boolean",
+        "ok": "boolean",
+        "matched": "integer",
+        "selected_index": "integer",
+        "element": "object"
+      },
+      "conditional": [
+        "application",
+        "process_name",
+        "action",
+        "selector",
+        "value_source",
+        "value_exposed",
+        "ok",
+        "matched",
+        "selected_index",
+        "element"
+      ],
+      "required": []
     },
     "pair_browser_extension": {
       "verified": true,
@@ -845,31 +1195,36 @@
         "job_id": "string",
         "name": "string",
         "status": "string",
+        "main_outcome": "string",
         "created_at": "string",
         "started_at": "null",
-        "finished_at": "null",
+        "finished_at": "unknown",
         "current_phase": "null",
         "current_step": "null",
         "approval": "string",
         "plan_sha256": "string",
         "cleanup_guarantee": "string",
-        "error_class": "null",
+        "error_class": "unknown",
         "cleanup_error_class": "null",
         "recovery_attempts": "integer",
         "recovery_history": "array",
         "recovery_history_complete": "boolean",
-        "result_persisted": "null",
+        "result_persisted": "unknown",
         "terminal_record_error_class": "null",
         "artifact_cleanup_pending": "boolean",
         "artifact_cleanup_error_class": "null",
         "dependency_total": "integer",
-        "dependency_pending_count": "integer"
+        "dependency_pending_count": "integer",
+        "result": "object"
       },
-      "conditional": [],
+      "conditional": [
+        "result"
+      ],
       "required": [
         "job_id",
         "name",
         "status",
+        "main_outcome",
         "created_at",
         "started_at",
         "finished_at",
@@ -889,7 +1244,8 @@
         "artifact_cleanup_error_class",
         "dependency_total",
         "dependency_pending_count"
-      ]
+      ],
+      "evidence": "offline_job_manager"
     },
     "read_process": {
       "verified": true,

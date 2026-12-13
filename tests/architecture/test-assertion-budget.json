@@ -1,5 +1,5 @@
 {
-  "totalIncludes": 2657,
+  "totalIncludes": 2627,
   "files": {
     "tests/account-admin-test.mjs": 3,
     "tests/agent-boundaries-test.mjs": 8,
@@ -9,9 +9,9 @@
     "tests/agent-workflows-test.mjs": 1,
     "tests/app-automation-test.mjs": 40,
     "tests/app-screenshot-test.mjs": 2,
-    "tests/architecture/browser-security-structure.mjs": 82,
-    "tests/architecture/module-boundaries.mjs": 340,
-    "tests/architecture/release-contracts.mjs": 833,
+    "tests/architecture/browser-security-structure.mjs": 81,
+    "tests/architecture/module-boundaries.mjs": 337,
+    "tests/architecture/release-contracts.mjs": 824,
     "tests/architecture/repository-hygiene.mjs": 14,
     "tests/architecture/semantic-analyzer.mjs": 3,
     "tests/architecture/semantic-architecture-test.mjs": 5,
@@ -31,14 +31,14 @@
     "tests/candidate-runtime-store-test.mjs": 2,
     "tests/capability-ranking-test.mjs": 6,
     "tests/catalog-test.mjs": 18,
-    "tests/check-plan-test.mjs": 6,
+    "tests/check-plan-test.mjs": 4,
     "tests/check-runner-test.mjs": 23,
-    "tests/cli-entrypoint-test.mjs": 31,
+    "tests/cli-entrypoint-test.mjs": 28,
     "tests/cli-service-test.mjs": 6,
     "tests/consumer-package-security-test.mjs": 2,
     "tests/control-plane-resilience-test.mjs": 5,
     "tests/device-auth-test.mjs": 6,
-    "tests/execution-routing-test.mjs": 58,
+    "tests/execution-routing-test.mjs": 55,
     "tests/fixtures/agent-audit/guidance.mjs": 4,
     "tests/fixtures/agent-audit/regression.mjs": 8,
     "tests/fixtures/computer-use/application-scenarios.mjs": 8,
@@ -64,7 +64,7 @@
     "tests/github-backlog-test.mjs": 3,
     "tests/install-smoke-test.mjs": 4,
     "tests/lint-gate-test.mjs": 4,
-    "tests/local-self-test.mjs": 96,
+    "tests/local-self-test.mjs": 92,
     "tests/logging-structure-test.mjs": 18,
     "tests/macos-trust-broker-test.mjs": 13,
     "tests/managed-job-boundary-test.mjs": 5,
@@ -117,5 +117,5 @@
     "tests/workspace-search-security-test.mjs": 8,
     "tests/wrangler-toolchain-test.mjs": 4
   },
-  "nodeTestFiles": 26
+  "nodeTestFiles": 28
 }

@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { renameSync, writeFileSync } from "node:fs";
+import { closeSync, constants as fsConstants, renameSync, writeFileSync } from "node:fs";
 import { link, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +11,31 @@ import { preserveFileSnapshotSync } from "../src/local/core/exclusive-file.mjs";
 
 const root = await mkdtemp(join(tmpdir(), "mbm-secure-file-test-"));
 try {
+  // Check the mode at open, before any descriptor chmod and with a permissive umask.
+  if (process.platform !== "win32") {
+    const created = join(root, "created-private.txt");
+    const previousUmask = process.umask(0);
+    try {
+      const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL;
+      const { fd, info } = openRegularFileSync(created, flags);
+      try {
+        if ((info.mode & 0o777) !== 0o600) throw new Error("creation mode was not private at open");
+      } finally {
+        closeSync(fd);
+      }
+      expectThrow(() => openRegularFileSync(created, flags), "EEXIST");
+      const ordinary = join(root, "ordinary.txt");
+      writeFileSync(ordinary, "ordinary fixture", { mode: 0o644 });
+      const reader = openRegularFileSync(ordinary, fsConstants.O_RDONLY);
+      try {
+        if ((reader.info.mode & 0o777) !== 0o644) throw new Error("ordinary descriptor open changed file mode");
+      } finally {
+        closeSync(reader.fd);
+      }
+    } finally {
+      process.umask(previousUmask);
+    }
+  }
   const file = join(root, "value.txt");
   await writeFile(file, "bounded-value", { mode: 0o600 });
   const value = readBoundedRegularFileSync(file, 64);

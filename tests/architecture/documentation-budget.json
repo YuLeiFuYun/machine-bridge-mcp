@@ -1,5 +1,5 @@
 {
-  "totalWords": 133000,
+  "totalWords": 120000,
   "files": {
     "AGENTS.md": 1500,
     "README.md": 4200,
@@ -7,11 +7,11 @@
     "docs/AGENT_CONTEXT.md": 3400,
     "docs/ARCHITECTURE.md": 7100,
     "docs/AUDIT.md": 1900,
-    "docs/CLIENTS.md": 4000,
+    "docs/CLIENTS.md": 2400,
     "docs/COMPARATIVE_REVIEW.md": 2800,
-    "docs/COMPUTER_USE.md": 11800,
+    "docs/COMPUTER_USE.md": 2500,
     "docs/ENGINEERING.md": 11000,
-    "docs/GETTING_STARTED.md": 3100,
+    "docs/GETTING_STARTED.md": 2400,
     "docs/LOCAL_AUTHORIZATION.md": 1800,
     "docs/LOCAL_AUTOMATION.md": 3000,
     "docs/LOGGING.md": 5600,
@@ -29,8 +29,8 @@
     "docs/architecture/release-integrity.md": 1650,
     "docs/architecture/runtime-verification.md": 2100,
     "docs/help/browser-and-apps.md": 200,
-    "docs/help/diagnostics-and-relay.md": 700,
-    "docs/help/managed-jobs.md": 2650,
+    "docs/help/diagnostics-and-relay.md": 600,
+    "docs/help/managed-jobs.md": 1100,
     "docs/help/security-and-authority.md": 450
   }
 }

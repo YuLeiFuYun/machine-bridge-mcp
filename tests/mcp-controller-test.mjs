@@ -214,7 +214,18 @@ assert.equal(JSON.parse(missingResourceText).error.code, -32602);
 assert(!missingResourceText.includes("owned-private-") && Buffer.byteLength(missingResourceText) < 1024,
   "unknown resource error reflected private input or grew with its URI");
 const unknownMethod = await handle(request("private/unknown", {}));
-assert.equal(unknownMethod.status, 200);
+assert.equal(unknownMethod.status, 404);
+for (const id of [1.5, null, {}, [0], true, Number.MAX_SAFE_INTEGER + 1]) {
+  const invalid = await handle(request("tools/list", {}, id));
+  assert.equal(invalid.status, 400);
+  assert.equal((await invalid.json()).error.code, -32600);
+}
+for (const id of ["", 0, -1, "constructor", "toString"]) {
+  assert.equal((await (await handle(request("tools/list", {}, id))).json()).id, id);
+}
+const undeclared = await handle(request("subscriptions/listen", { notifications: { taskIds: ["job_" + "a".repeat(32)] } }));
+assert.equal(undeclared.status, 400);
+assert.equal((await undeclared.json()).error.code, -32021);
 assert.equal((await unknownMethod.json()).error.code, -32601);
 
 const missingName = await jsonResult(await handle(request("tools/call", { arguments: {} }), { accept: "application/json" }));
@@ -500,7 +511,9 @@ const leasedResponse = leasedRegistry.open({
   authority: authorized,
   requestKey: "stream:leased-subscription",
   requestSignal: leasedAbort.signal,
-  acknowledged: { jsonrpc: "2.0", method: "notifications/subscriptions/acknowledged" },
+  requestId: 72, serverInfo,
+  acknowledged: { jsonrpc: "2.0", method: "notifications/subscriptions/acknowledged",
+    params: { _meta: { "io.modelcontextprotocol/subscriptionId": 72 } } },
   initialMessages: [{ jsonrpc: "2.0", method: "notifications/tools/list_changed" }],
 });
 assert(leasedResponse?.body, "bounded subscription lease did not create an SSE response");
@@ -514,7 +527,15 @@ assert.equal((await Promise.race([
   new Promise((resolve) => { setTimeout(() => resolve("leased"), 5); }),
 ])), "leased", "subscription lease expired before its configured lifetime");
 await new Promise((resolve) => { setTimeout(resolve, 25); });
-assert.equal((await leasedTerminal).done, true, "subscription lease did not close the stale SSE stream");
+const leaseCancelled = sseJsonMessages(new TextDecoder().decode((await leasedTerminal).value))[0];
+assert.equal(leaseCancelled.method, "notifications/cancelled");
+assert.equal(leaseCancelled.params.requestId, 72);
+assert.equal(leaseCancelled.params._meta["io.modelcontextprotocol/subscriptionId"], 72);
+const [leaseComplete] = await readSseMessages(leasedReader, 1);
+assert.equal(leaseComplete.id, 72);
+assert.equal(leaseComplete.result.resultType, "complete");
+assert.equal(leaseComplete.result._meta["io.modelcontextprotocol/subscriptionId"], 72);
+assert.equal((await leasedReader.read()).done, true, "subscription lease did not close the stale SSE stream");
 assert.deepEqual(leasedRegistry.snapshot(authorized.accountId), { activeForAccount: 0, openedForAccount: true },
   "subscription lease expiration did not release capacity while retaining server-opened evidence");
 
@@ -657,6 +678,187 @@ assert(errors.includes("mcp_stream_dispatch_failed"));
   assert(sdkText.includes("Promise<{ name: string;"), "SDK resource did not project concrete outputSchema return type");
 }
 
+// A real authenticated HTTP body must reach cancellation handling on the Gemini route.
+{
+  const { handleAuthorizedMcpRequest } = await import("../src/worker/mcp/http-request.ts");
+  const active = [];
+  const routed = new McpController({
+    capabilities: MCP_SERVER_CAPABILITIES, serverInfo, instructions: "Use tools.",
+    supportedVersions: [MCP_PROTOCOL_VERSION], discoveryTtlMs: 0, toolListTtlMs: 0,
+    tools: () => [serverInfoTool], recordError() {}, cancelClientRequest: async () => {},
+    callTool: async ({ signal }) => {
+      const gate = Promise.withResolvers();
+      active.push({ signal, gate });
+      signal.addEventListener("abort", () => gate.resolve(), { once: true });
+      await gate.promise;
+      return { ok: true };
+    },
+  });
+  const route = async (body, identity = authorized, headers = {}) => handleAuthorizedMcpRequest({
+    request: new Request("https://example.test/mcp/gemini", { method: "POST",
+      headers: { "Content-Type": "application/json", "MCP-Protocol-Version": MCP_2025_PROTOCOL_VERSION, ...headers },
+      body: typeof body === "string" ? body : JSON.stringify(body) }),
+    base: "https://example.test", path: "/mcp/gemini", bodyLimitBytes: 65536,
+    proxyMode: "", authorized: identity, controller: routed,
+  });
+  const native = async (method, params, id = 17, headers = {}) => {
+    const body = { jsonrpc: "2.0", id: method.startsWith("notifications/") ? undefined : id, method, params: {
+      _meta: { "io.modelcontextprotocol/protocolVersion": MCP_PROTOCOL_VERSION, "io.modelcontextprotocol/clientCapabilities": {} },
+      ...params,
+    } };
+    return handleAuthorizedMcpRequest({
+      request: new Request("https://example.test/mcp", { method: "POST",
+        headers: { "Content-Type": "application/json", "MCP-Protocol-Version": MCP_PROTOCOL_VERSION,
+          "Mcp-Method": method, Accept: "application/json, text/event-stream", ...headers },
+        body: JSON.stringify(body) }),
+      base: "https://example.test", path: "/mcp", bodyLimitBytes: 65536,
+      proxyMode: "", authorized, controller: routed,
+    });
+  };
+  const id = "job_" + "v".repeat(32);
+  for (const method of ["tasks/get", "tasks/cancel", "tasks/update"]) {
+    const missingCapability = await native(method, { taskId: id }, 17, { "Mcp-Name": id });
+    assert.equal(missingCapability.status, 400);
+    const failure = await missingCapability.json();
+    assert.equal(failure.id, 17);
+    assert.equal(failure.error.code, -32021);
+    assert.deepEqual(failure.error.data.requiredCapabilities.extensions, { "io.modelcontextprotocol/tasks": {} });
+  }
+  for (const invalid of [1.25, null, false, Number.MAX_SAFE_INTEGER + 1, ["item"]]) {
+    const invalidId = await native("tools/list", {}, invalid);
+    assert.equal(invalidId.status, 400);
+    assert.equal((await invalidId.json()).error.code, -32600);
+  }
+  const unexpected = await native("notifications/unsolicited", {});
+  assert.equal(unexpected.status, 202);
+  assert.equal(await unexpected.text(), "");
+  const badNotification = await native("notifications/unsolicited", {}, 17, { "Mcp-Method": "notifications/mismatch" });
+  assert.equal(badNotification.status, 400);
+  assert.equal(await badNotification.text(), "");
+  assert.equal((await native("tools/call", { name: "server_info" }, 17, { "Mcp-Name": "wrong" })).status, 400);
+  assert.equal((await native("tools/list", {}, 17, { "Last-Event-ID": "old" })).status, 400);
+  const gemini = request("tools/list", {});
+  for (const headers of [{ "Mcp-Session-Id": "old" }, { "Last-Event-ID": "old" }, { "MCP-Protocol-Version": MCP_PROTOCOL_VERSION }]) {
+    assert.equal((await route(gemini, authorized, headers)).status, 400);
+  }
+  assert.equal((await route(gemini, authorized, { "Content-Type": "text/plain" })).status, 415);
+  assert.equal((await (await route("{")).json()).error.code, -32700);
+  assert.equal((await route({ jsonrpc: "2.0", id: 42, result: {} })).status, 202);
+  const unsupported = await native("tasks/list", {});
+  assert.equal(unsupported.status, 404);
+  assert.equal((await unsupported.json()).error.code, -32601);
+  const hints = (await (await native("prompts/list", {})).json()).result;
+  assert.deepEqual([hints.ttlMs, hints.cacheScope], [0, "private"]);
+  const invalidToolArguments = await native("tools/call", { name: "server_info", arguments: { detail: "illegal" } },
+    17, { "Mcp-Name": "server_info" });
+  assert.equal(invalidToolArguments.status, 200);
+  assert.equal(sseJsonMessages(await invalidToolArguments.text())[0].result.isError, true);
+  assert.equal(active.length, 0);
+  const operation = request("tools/call", { name: "server_info" }, "7");
+  const notification = (requestId) => ({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId } });
+  const first = route(operation);
+  await new Promise((resolve) => { setImmediate(resolve); });
+  assert.equal(active.length, 1);
+  for (const diff of [{ familyId: "other" }, { accountVersion: 2 }, { accountId: "other" }, { clientId: "other" }, { role: "reviewer" }]) {
+    assert.equal((await route(notification("7"), { ...authorized, ...diff })).status, 202);
+  }
+  for (const message of [notification(7), notification(["7"]), { ...notification("7"), method: "notifications/unknown" },
+    { ...notification("7"), params: { requestId: "7", reason: {} } }]) {
+    const ignored = await route(message);
+    assert.equal(ignored.status, 202);
+    assert.equal(await ignored.text(), "");
+  }
+  await routed.handleRequest(input(notification("7")));
+  assert.equal(active[0].signal.aborted, false);
+  assert.equal((await route(notification("7"))).status, 202);
+  assert.equal(active[0].signal.aborted, true);
+  await first;
+  const replay = {
+    request: new Request("https://example.test/mcp/gemini", { method: "POST", body: "{}" }),
+    body: operation, protocolMode: MCP_2025_PROTOCOL_VERSION, mcpPath: "/mcp/gemini",
+    authorized, proxyMode: "", base: "https://example.test",
+  };
+  const reused = routed.handleRequest(replay);
+  await new Promise((resolve) => { setImmediate(resolve); });
+  assert.equal(active.length, 2);
+  const duplicate = await routed.handleRequest(replay);
+  assert.equal((await duplicate.json()).error.code, -32600);
+  assert.equal(active.length, 2, "same-scope duplicate dispatched");
+  active[1].gate.resolve();
+  await reused;
+  const one = routed.handleRequest(input(operation, { proxyMode: "direct", streamId: STREAM_ID }));
+  const two = routed.handleRequest(input(operation, { proxyMode: "direct", streamId: STREAM_ID.slice(0, -1) + "X" }));
+  const [left, right] = await Promise.all([one, two]);
+  await new Promise((resolve) => { setImmediate(resolve); });
+  assert.equal(active.length, 4, "independent native streams were blocked by one JSON-RPC id");
+  const sameStream = await routed.handleRequest(input(operation, { proxyMode: "direct", streamId: STREAM_ID }));
+  assert.equal((await sameStream.json()).error.code, -32600);
+  assert.equal(active.length, 4);
+  await routed.handleRequest(input(notification("7")));
+  assert(!active[2].signal.aborted && !active[3].signal.aborted);
+  await left.body.cancel();
+  await routed.handleRequest(input(notification("7")));
+  assert(active[2].signal.aborted && !active[3].signal.aborted);
+  active[3].gate.resolve();
+  await right.text();
+
+  const pending = [route(operation), route(operation)];
+  await new Promise((resolve) => { setImmediate(resolve); });
+  assert.equal(active.length, 6, "independent Gemini requests were blocked by one JSON-RPC id");
+  await route(notification("7"));
+  assert(!active[4].signal.aborted && !active[5].signal.aborted);
+  active[4].gate.resolve();
+  await pending[0];
+  await route(notification("7"));
+  assert(!active[5].signal.aborted);
+  active[5].gate.resolve();
+  await pending[1];
+}
+
+// SDK schema projection must not run for unrelated prompts or resources.
+{
+  let projections = 0;
+  const lazy = new McpController({
+    capabilities: MCP_SERVER_CAPABILITIES, serverInfo, instructions: "",
+    supportedVersions: [MCP_PROTOCOL_VERSION], discoveryTtlMs: 0, toolListTtlMs: 0,
+    tools: () => { projections++; return [serverInfoTool]; },
+    recordError() {}, cancelClientRequest: async () => {}, callTool: async () => ({}),
+  });
+  for (const method of ["private/unimplemented", "resources/list", "resources/templates/list", "prompts/list"]) {
+    await lazy.handleRequest(input(request(method, {})));
+  }
+  assert.equal(projections, 0);
+  await lazy.handleRequest(input(request("resources/read", { uri: CODE_MODE_SDK_RESOURCE_URI })));
+  assert.equal(projections, 1);
+}
+// Immutable static definitions, dynamic daemon ceiling and indexed tool lookup.
+{
+  const { workerCatalogForRole, workerAuthorityContext } = await import("../src/worker/mcp/tool-authority.ts");
+  const owners = workerCatalogForRole("owner");
+  assert.equal(owners.tools, workerCatalogForRole("owner").tools);
+  for (const role of ["constructor", "__proto__", "hasOwnProperty", "toString", "valueOf"]) {
+    assert.throws(() => workerCatalogForRole(role));
+    assert.equal(owners.has(role), false);
+  }
+  assert.throws(() => { owners.get("start_job").inputSchema.required.push("foreign"); }, TypeError);
+  assert.throws(() => { owners.get("start_job").name = "foreign"; }, TypeError);
+  assert(owners.has("render_job_monitor") && !workerCatalogForRole("owner", false).has("render_job_monitor"));
+  assert(!workerCatalogForRole("reviewer").has("start_job"));
+  for (const tools of [["read_file", "start_job"], ["read_file"], []]) {
+    const current = workerAuthorityContext({ authorized, daemonStatus: {}, daemonTools: tools });
+    assert.deepEqual(new Set(current.effectiveTools), new Set(["server_info", "render_job_monitor", "claim_job_monitor", "read_job_monitor", ...tools]));
+    assert.deepEqual(current.advertisedTools, owners.names);
+  }
+  const indexed = new McpController({
+    capabilities: MCP_SERVER_CAPABILITIES, serverInfo, instructions: "",
+    supportedVersions: [MCP_PROTOCOL_VERSION], discoveryTtlMs: 0, toolListTtlMs: 0,
+    tools: () => assert.fail("call materialized the full catalog"),
+    hasTool: (auth, name, monitor) => workerCatalogForRole(auth.role, monitor).has(name),
+    recordError() {}, cancelClientRequest: async () => {}, callTool: async () => ({ ok: true }),
+  });
+  const response = await indexed.handleRequest(input(request("tools/call", { name: "server_info" }), { accept: "application/json" }));
+  assert.equal((await response.json()).result.structuredContent.ok, true);
+}
 console.log("MCP controller test ok");
 
 async function handle(body, options = {}) {

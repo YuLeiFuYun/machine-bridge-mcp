@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { ACCEPTANCE_CONFIRMATION, ACCEPTANCE_SCHEMA_VERSION } from "../../scripts/release-acceptance.mjs";
+import { ACCEPTANCE_CONFIRMATION, ACCEPTANCE_SCHEMA_VERSION, readAcceptance } from "../../scripts/release-acceptance.mjs";
 import { computePromotionContentDigest } from "../../scripts/promotion-digest.mjs";
 import { resolveTrustedGitExecutable } from "../../src/local/core/trusted-executable.mjs";
 import { publishedPackageJsonText } from "../../src/shared/published-package.mjs";
@@ -61,7 +61,7 @@ export function verifyPortableAcceptance(projectRoot, packValue) {
   const pkg = JSON.parse(readFileSync(join(projectRoot, "package.json"), "utf8"));
   const pack = normalizePackRecord(packValue, pkg.name);
   if (!pack) throw new Error("npm pack did not return package metadata");
-  const acceptance = JSON.parse(readFileSync(join(projectRoot, "release-acceptance", `v${pkg.version}.json`), "utf8"));
+  const acceptance = readAcceptance(projectRoot, pkg.version, { allowArchived: false });
   const expectedDigest = canonicalPackageDigest(projectRoot, packValue);
 
   if (acceptance.schema_version !== ACCEPTANCE_SCHEMA_VERSION

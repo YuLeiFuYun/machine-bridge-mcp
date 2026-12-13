@@ -34,7 +34,7 @@ export const HELP_RESOURCES = Object.freeze([
   {
     uri: CODE_MODE_SDK_RESOURCE_URI,
     name: "Machine Bridge TypeScript SDK Declarations",
-    description: "Compact TypeScript SDK signatures for all Machine Bridge MCP tools (Code Mode)",
+    description: "TypeScript SDK signatures for the visible Machine Bridge tools (Code Mode)",
     mimeType: "application/typescript",
   },
 ]);

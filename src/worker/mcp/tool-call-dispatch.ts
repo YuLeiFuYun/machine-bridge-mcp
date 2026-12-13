@@ -11,7 +11,8 @@ import { validateWorkerToolArguments } from "./tool-catalog.ts";
 
 export type WorkerToolCallConfig = Readonly<{
   serverInfo: Record<string, unknown>;
-  tools: (authorized: AuthorizedToken) => Array<Record<string, unknown>>;
+  tools: (authorized: AuthorizedToken) => ReadonlyArray<Record<string, unknown>>;
+  hasTool?: (authorized: AuthorizedToken, name: string, includeJobMonitor?: boolean) => boolean;
   includeJobMonitor?: boolean;
   recordError: (code: string) => void;
   taskStore?: McpTaskStore;
@@ -37,7 +38,10 @@ export async function dispatchWorkerToolCall(
   progressToken: unknown,
   config: WorkerToolCallConfig,
 ): Promise<{ status: number; message: Record<string, unknown> }> {
-  const inspected = inspectWorkerToolCall(request.params, config.tools(authorized), config.includeJobMonitor !== false);
+  const visible = config.hasTool
+    ? (name: string) => config.hasTool!(authorized, name, config.includeJobMonitor !== false)
+    : config.tools(authorized);
+  const inspected = inspectWorkerToolCall(request.params, visible, config.includeJobMonitor !== false);
   if (!inspected.ok) {
     const guidance = staleSchemaGuidanceResult(request, inspected.issues, config.serverInfo);
     if (guidance) return { status: 200, message: guidance };
@@ -94,13 +98,14 @@ export type WorkerToolCallInput =
 
 export function inspectWorkerToolCall(
   paramsValue: unknown,
-  advertisedTools: readonly ToolDefinition[],
+  advertisedTools: readonly ToolDefinition[] | ((name: string) => boolean),
   includeJobMonitor = true,
 ): WorkerToolCallInput {
   const params = asObject(paramsValue);
   const name = typeof params.name === "string" && params.name.trim() ? params.name.trim() : "";
   if (!name) return Object.freeze({ ok: false, reason: "missing_name" });
-  if (!advertisedTools.some((tool) => tool.name === name)) return Object.freeze({ ok: false, reason: "unknown_tool" });
+  const allowed = typeof advertisedTools === "function" ? advertisedTools(name) : advertisedTools.some((tool) => tool.name === name);
+  if (!allowed) return Object.freeze({ ok: false, reason: "unknown_tool" });
   const rawArgs = params.arguments === undefined ? {} : params.arguments;
   const validation = validateWorkerToolArguments(name, rawArgs, includeJobMonitor);
   if (rawArgs === null || typeof rawArgs !== "object" || Array.isArray(rawArgs)) {

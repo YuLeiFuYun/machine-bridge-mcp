@@ -1,8 +1,9 @@
+import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, extname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { moduleSpecifiers } from "./source-module-graph.mjs";
-import { getSemanticExports, getSemanticImports, hasSemanticImport } from "./semantic-analyzer.mjs";
+import { findSemanticCalls, getSemanticExports, getSemanticImports, hasSemanticImport, parseAst } from "./semantic-analyzer.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const localRoot = join(root, "src", "local");
@@ -33,6 +34,32 @@ function resolveLocalModulePath(name) {
   }
   return direct;
 }
+
+// Resolve a real declaration, never an empty substring when its neighbor moves.
+function moduleFunctions(source, filename) {
+  const declarations = new Map();
+  for (const item of parseAst(source, filename).program.body) {
+    const node = item.declaration ?? item;
+    if (node.type === "FunctionDeclaration") declarations.set(node.id.name, node);
+    if (node.type === "ClassDeclaration") {
+      for (const method of node.body.body) {
+        if (method.type === "ClassMethod") declarations.set(`${node.id.name}.${method.key.name}`, method);
+      }
+    }
+  }
+  return (name, requiredCall) => {
+    const node = declarations.get(name);
+    if (!node) throw new Error(`${filename} lost ${name}`);
+    if (requiredCall && !findSemanticCalls(node.body, { callee: requiredCall }).length) {
+      throw new Error(`${filename}:${name} no longer invokes ${requiredCall}`);
+    }
+    return source.slice(node.start, node.end);
+  };
+}
+
+const missingEdge = moduleFunctions("function cleanup() { /* commit() */ }", "changed.mjs");
+assert.throws(() => missingEdge("missing"), /lost missing/);
+assert.throws(() => missingEdge("cleanup", "commit"), /no longer invokes commit/);
 
 function readLocalModule(name) {
   return readFileSync(resolveLocalModulePath(name), "utf8");
@@ -82,7 +109,7 @@ const adapterConsumers = new Set([
   "cli/workspace-profile-migration.mjs",
   "deploy/cf-project.mjs",
   "deploy/service-runtime.mjs",
-  "deploy/shell.mjs",
+  "deploy/cloudflare-cli.mjs",
   "jobs/runner.mjs",
   "runtime/runtime-diagnostics.mjs",
   "runtime/runtime.mjs",
@@ -184,8 +211,10 @@ for (const name of ["process/tree-snapshot.mjs", "process/identity.mjs", "proces
 //   - the number of large files may not increase (splitting is free, accreting is not),
 //   - one absolute ceiling stops a single file from absorbing everyone else's headroom.
 // 3.0.0-beta.224 review: raised totalLines 65500 -> 66000 for P0-P3 security, OAuth/DPoP, DO channel, taint/authority, transport, and native/extension hardening.
+// 3.0.0-beta.226: 66000 -> 66500 for per-step dispatch/recovery evidence, bounded stdio/SSE
+// delivery and shared patch work accounting. Keep all module/outlier limits (see source-budget.json).
 const lineBudget = Object.freeze({
-  totalLines: 66_000,
+  totalLines: 66_500,
   largestFile: 1_850,
   over600Files: 15,
   over1000Files: 2,
@@ -693,7 +722,7 @@ if (!stateBoundary.includes('from "../core/timing.mjs"')
     || stateBoundary.includes("fileURLToPath(import.meta.url)")) {
   throw new Error("state module regained static package identity ownership");
 }
-for (const name of ["automation/browser-extension-protocol.mjs", "deploy/shell.mjs", "transport/network-proxy.mjs", "automation/browser-commands.mjs"]) {
+for (const name of ["automation/browser-extension-protocol.mjs", "deploy/cloudflare-cli.mjs", "transport/network-proxy.mjs", "automation/browser-commands.mjs"]) {
   const source = readFileSync(join(localRoot, name), "utf8");
   if (source.includes('from "../state/state.mjs"')) throw new Error(`${name} regained an unnecessary state dependency for static package identity`);
   if (!source.includes('from "../core/timing.mjs"')) throw new Error(`${name} lost the shared static package identity boundary`);
@@ -909,9 +938,10 @@ if (!workspaceTransactionHelpersSource.includes("patch transaction may have part
 for (const forbidden of ["writeFlushedText", ".mbm-backup-", "createTarget(stage.temp"]) {
   if (workspaceFileSource.includes(forbidden)) throw new Error(`workspace file service regained transaction mechanics: ${forbidden}`);
 }
-const patchUpdateCalls = workspaceFileSource.match(/applyUpdateHunks\([^\n]+\)/g) || [];
-if (patchUpdateCalls.length !== 1 || patchUpdateCalls[0] !== "applyUpdateHunks(original, operation.hunks, MAX_WRITE_BYTES)") {
-  throw new Error("workspace patch updates must pass the shared workspace write limit to applyUpdateHunks");
+const patchUpdateCalls = findSemanticCalls(workspaceFileSource, { callee: "applyUpdateHunks" });
+if (patchUpdateCalls.length !== 1 || patchUpdateCalls[0].argumentNames.join(",") !== "original,operation.hunks,MAX_WRITE_BYTES,budget"
+    || findSemanticCalls(workspaceFileSource, { callee: "patchWorkBudget" }).length !== 1) {
+  throw new Error("patch updates must share the envelope budget and the workspace write limit");
 }
 const projectOverviewProjectionSource = readFileSync(join(root, "src", "shared", "project-overview-projection.mjs"), "utf8");
 for (const required of ["projectOverviewDetail", "detail !== \"summary\"", "effectiveToolCount", "daemonToolCount", "compactCapabilityRouting", "compactTopLevel", "compactAuthorization"]) {
@@ -1040,7 +1070,7 @@ const managedJobJsonReadBoundary = /export function readJson[\s\S]*?export funct
 for (const required of ["managed job state", "verifyPathIdentity: true", "rejectMultipleLinks: true"]) {
   if (!managedJobJsonReadBoundary.includes(required)) throw new Error(`managed-job state read lost secure identity/hard-link boundary: ${required}`);
 }
-const managedJobGenericReadBoundary = /export function readBoundedFile[\s\S]*?export function openPrivateAppendFile/.exec(managedJobStorageBoundary)?.[0] || "";
+const managedJobGenericReadBoundary = moduleFunctions(managedJobStorageBoundary, "directory.mjs")("readBoundedFile");
 if (managedJobGenericReadBoundary.includes("rejectMultipleLinks") || managedJobGenericReadBoundary.includes("verifyPathIdentity")) {
   throw new Error("generic managed-job external-file read inherited internal ownership-state restrictions");
 }
@@ -1079,22 +1109,29 @@ if (readDeadlineIndex < 0 || initialReadIndex <= readDeadlineIndex
 }
 const managedJobRetentionBoundary = readFileSync(join(localRoot, "jobs", "retention.mjs"), "utf8");
 const managedJobTerminalMaintenanceBoundary = readFileSync(join(localRoot, "jobs", "capacity.mjs"), "utf8");
-const externalPlanBoundary = /export function loadManagedJobPlan[\s\S]*?function failRunnerLaunch/.exec(managedJobsBoundary)?.[0] || "";
+const managerFunction = moduleFunctions(managedJobsBoundary, "manager.mjs");
+const retentionFunction = moduleFunctions(managedJobRetentionBoundary, "retention.mjs");
+const terminalFunction = moduleFunctions(readLocalModule("jobs/terminal-base.mjs"), "terminal-base.mjs");
+const externalPlanBoundary = managerFunction("loadManagedJobPlan", "readBoundedFile");
 if (externalPlanBoundary.includes("lstatSync(")) throw new Error("external job-plan load regained a redundant pre-open path stat");
 for (const section of [
-  /  cancel\(args[\s\S]*?  revokeAuthority/.exec(managedJobsBoundary)?.[0] || "",
-  /function cancelManagedJob[\s\S]*?export function activeManagedJobs/.exec(managedJobsBoundary)?.[0] || "",
-  /function failRunnerLaunch[\s\S]*?function markRecoveryExhausted/.exec(managedJobsBoundary)?.[0] || "",
-  /function markRecoveryExhausted[\s\S]*?function relaunchInterruptedJob/.exec(managedJobsBoundary)?.[0] || "",
-  /export function scrubTerminalJobArtifacts[\s\S]*$/.exec(managedJobTerminalMaintenanceBoundary)?.[0] || "",
-  /function expireStagedJob[\s\S]*$/.exec(managedJobRetentionBoundary)?.[0] || "",
+  managerFunction("ManagedJobManager.cancel", "cancelManagedJob"),
+  managerFunction("cancelManagedJob", "recordManagerTerminal"),
+  managerFunction("startManagerRunner", "recordManagerTerminal"),
+  managerFunction("markRecoveryExhausted", "recordManagerTerminal"),
+  moduleFunctions(managedJobTerminalMaintenanceBoundary, "capacity.mjs")("scrubTerminalJobArtifacts", "assertTerminalJobEvidence"),
+  retentionFunction("expireIfCurrent", "recordManagerTerminal"),
+  retentionFunction("recordManagerTerminal", "commitManagedJobResult"),
+  terminalFunction("commitManagedJobResult", "persistManagedJobTerminal"),
+  terminalFunction("persistManagedJobTerminal", "scrubManagedJobArtifacts"),
+  terminalFunction("scrubManagedJobArtifacts", "removeFile"),
 ]) {
   if (section.includes("recovery.lock") || section.includes("transition.lock")) {
     throw new Error("managed-job terminal artifact cleanup regained bare deletion authority over an active/reclaimable job lock");
   }
 }
 const jobRunnerBoundary = readFileSync(join(localRoot, "jobs", "runner.mjs"), "utf8");
-const runnerJsonBoundary = /function readJson[\s\S]*?function readBoundedFile/.exec(jobRunnerBoundary)?.[0] || "";
+const runnerJsonBoundary = moduleFunctions(jobRunnerBoundary, "runner.mjs")("readJson", "readBoundedRegularFileSync");
 for (const required of ["managed job runner state", "verifyPathIdentity: true", "rejectMultipleLinks: true"]) {
   if (!runnerJsonBoundary.includes(required)) throw new Error(`managed-job runner JSON read lost secure state-file boundary: ${required}`);
 }
@@ -1283,18 +1320,25 @@ const removedProtocolBoundary = readFileSync(join(root, "src", "worker", "mcp", 
 for (const required of ["initialize", "Mcp-Session-Id", "MCP_REMOVED_PROTOCOL_MESSAGE", "supportedVersions"]) {
   if (!removedProtocolBoundary.includes(required)) throw new Error(`removed-protocol rejection boundary lost current fail-closed guard: ${required}`);
 }
-const handleMcpBoundary = /private async handleMcp[\s\S]*?private async serverInfoResult/.exec(workerIndexBoundary)?.[0] || "";
+const authorizedRequestSource = readFileSync(join(root, "src", "worker", "mcp", "http-request.ts"), "utf8");
+if (!hasSemanticImport(workerIndexBoundary, "./mcp/http-request.ts", { requiredSymbols: ["handleAuthorizedMcpRequest"] })) {
+  throw new Error("Worker no longer delegates to the authorized MCP handler");
+}
+const handleMcpBoundary = moduleFunctions(workerIndexBoundary, "index.ts")("BridgeRoom.handleMcp", "handleAuthorizedMcpRequest")
+  + moduleFunctions(authorizedRequestSource, "http-request.ts")("handleAuthorizedMcpRequest", "controller.handleRequest");
 const removedReplayGuard = `request.headers.has("Last-Event-ID")`;
 for (const required of [removedReplayGuard, "MCP_REMOVED_PROTOCOL_MESSAGE", "supported: [...MCP_PROTOCOL_VERSIONS]", "This endpoint has no session or replay support"]) {
   if (!handleMcpBoundary.includes(required)) throw new Error(`MCP replay-marker rejection boundary lost current fail-closed guard: ${required}`);
 }
 const mcpMethodIndex = handleMcpBoundary.indexOf('request.method !== "POST"');
+const mcpAccessIndex = handleMcpBoundary.indexOf("authorizeMcpRequest(");
+const mcpDelegateIndex = handleMcpBoundary.indexOf("handleAuthorizedMcpRequest(");
 const mcpParseIndex = handleMcpBoundary.indexOf("parseJsonRequest");
 const removedReplayIndex = handleMcpBoundary.lastIndexOf(removedReplayGuard);
 const mcpValidateIndex = handleMcpBoundary.indexOf("validateHttpRequest");
-const mcpDispatchIndex = handleMcpBoundary.lastIndexOf("this.mcp.handleRequest");
-if (mcpMethodIndex < 0 || mcpParseIndex <= mcpMethodIndex || removedReplayIndex <= mcpParseIndex
-    || mcpValidateIndex <= removedReplayIndex || mcpDispatchIndex <= removedReplayIndex) {
+const mcpDispatchIndex = handleMcpBoundary.lastIndexOf("controller.handleRequest");
+if (mcpMethodIndex < 0 || mcpAccessIndex <= mcpMethodIndex || mcpDelegateIndex <= mcpAccessIndex || mcpParseIndex <= mcpDelegateIndex || removedReplayIndex <= mcpParseIndex
+    || mcpValidateIndex <= removedReplayIndex || mcpDispatchIndex <= mcpValidateIndex) {
   throw new Error("removed Last-Event-ID must fail only after bounded POST parsing and before current validation/dispatch");
 }
 if ((handleMcpBoundary.match(/Last-Event-ID/g) || []).length < 1
@@ -1363,12 +1407,18 @@ for (const source of [workerIndexBoundary, workerEntryBoundary]) {
   }
 }
 
+const hostedToolSource = readFileSync(join(root, "src", "worker", "room", "hosted-tool.ts"), "utf8");
+const hostedCall = moduleFunctions(hostedToolSource, "hosted-tool.ts")("callHostedTool", "projectProjectOverview");
+if (!hasSemanticImport(workerIndexBoundary, "./room/hosted-tool.ts", { requiredSymbols: ["callHostedTool"] })
+    || findSemanticCalls(workerIndexBoundary, { callee: "callHostedTool" }).length !== 1) {
+  throw new Error("Worker bypassed its hosted tool boundary");
+}
 const serverInfoBoundary = readFileSync(join(root, "src", "worker", "room", "server-info.ts"), "utf8");
 for (const required of [
   'projectOverviewDetail(args)', 'hostedManagedJobDaemonArguments(name, name === "project_overview" ? {} : args',
   'projectProjectOverview(decorateProjectOverview', '), overviewDetail)',
 ]) {
-  if (!workerIndexBoundary.includes(required)) throw new Error(`remote project_overview lost post-authority compact projection boundary: ${required}`);
+  if (!hostedCall.includes(required)) throw new Error(`remote project_overview lost post-authority compact projection boundary: ${required}`);
 }
 for (const required of [
   "buildServerInfoResult", "buildServerInfoSummary", "compactPending", "compactDaemon", 'detail === "summary"',

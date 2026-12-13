@@ -54,7 +54,7 @@ export class LocalRuntime {
     this.workspace = realpathSync.native ? realpathSync.native(this.workspaceInput) : realpathSync(this.workspaceInput);
     this.workspaceCanonicalPromise = null;
     this.policy = normalizePolicy(policy);
-    this.policyGate = new PolicyGate(this.policy, toolGroups ? { toolGroups } : undefined);
+    this.policyGate = new PolicyGate(this.policy, { toolGroups });
     this.accountAccessGate = new AccountAccessGate();
     this.logger = logger;
     this.onSuperseded = typeof onSuperseded === "function" ? onSuperseded : null;

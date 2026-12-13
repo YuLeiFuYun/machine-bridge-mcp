@@ -455,6 +455,14 @@ export async function runtimeSelfTest() {
     const hostedText = Array.from({ length: 700 }, (_, index) => `${String(index).padStart(4, "0")}:${'"'.repeat(72)}\n`).join("");
     await restricted.writeFile({ path: "nested/hosted-pages.txt", content: hostedText, create_only: true });
     const hostedContext = relayOwnerContext();
+    for (const context of [{}, hostedContext]) {
+      const numbered = await restricted.readFile({ path: "nested/crlf.txt", max_bytes: 12, with_line_numbers: true }, context);
+      const next = await restricted.readFile({ path: "nested/crlf.txt", start_line: numbered.next_start_line, with_line_numbers: true }, context);
+      if (numbered.content !== "   1 | first" || numbered.end_line !== 1 || numbered.next_start_line !== 2
+        || next.content !== "   2 | second" || next.end_line !== 2 || next.next_start_line !== undefined) {
+        throw new Error("numbered CRLF read duplicated a line at the continuation boundary");
+      }
+    }
     const hostedPage = await restricted.readFile({ path: "nested/hosted-pages.txt" }, hostedContext);
     if (Buffer.byteLength(JSON.stringify(hostedPage)) > 64 * 1024 || hostedPage.complete !== false
       || !Number.isInteger(hostedPage.next_start_line) || hostedPage.next_start_line !== hostedPage.end_line + 1) {

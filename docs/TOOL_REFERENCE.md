@@ -674,7 +674,35 @@ Open a named local application, optionally with a document or URL target, using 
 {
   "type": "object",
   "additionalProperties": true,
-  "properties": {}
+  "properties": {
+    "application": {
+      "type": "string"
+    },
+    "resolved_application": {
+      "type": "string"
+    },
+    "target": {
+      "type": "string"
+    },
+    "platform": {
+      "type": "string"
+    },
+    "code": {
+      "type": "integer"
+    },
+    "stdout": {
+      "type": "string"
+    },
+    "stderr": {
+      "type": "string"
+    },
+    "stdout_truncated_bytes": {
+      "type": "integer"
+    },
+    "stderr_truncated_bytes": {
+      "type": "integer"
+    }
+  }
 }
 ```
 
@@ -744,7 +772,32 @@ Inspect a bounded macOS Accessibility tree for a running application. Requires l
 {
   "type": "object",
   "additionalProperties": true,
-  "properties": {}
+  "properties": {
+    "application": {
+      "type": "string"
+    },
+    "process_name": {
+      "type": "string"
+    },
+    "platform": {
+      "type": "string"
+    },
+    "accessibility_permission_required": {
+      "type": "boolean"
+    },
+    "frontmost": {
+      "type": "boolean"
+    },
+    "elements": {
+      "type": "array"
+    },
+    "truncated": {
+      "type": "boolean"
+    },
+    "menus_included": {
+      "type": "boolean"
+    }
+  }
 }
 ```
 
@@ -868,7 +921,36 @@ Perform a structured macOS Accessibility action on a matched UI element. check/u
 {
   "type": "object",
   "additionalProperties": true,
-  "properties": {}
+  "properties": {
+    "application": {
+      "type": "string"
+    },
+    "process_name": {
+      "type": "string"
+    },
+    "action": {
+      "type": "string"
+    },
+    "selector": {},
+    "value_source": {
+      "type": "string"
+    },
+    "value_exposed": {
+      "type": "boolean"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "matched": {
+      "type": "integer"
+    },
+    "selected_index": {
+      "type": "integer"
+    },
+    "element": {
+      "type": "object"
+    }
+  }
 }
 ```
 
@@ -876,7 +958,7 @@ Perform a structured macOS Accessibility action on a matched UI element. check/u
 
 **Observe computer surface**
 
-Create a snapshot-bound browser or desktop observation. Browser mode combines executable DOM refs with a real Chromium Accessibility snapshot, layout geometry, document epoch, unlabeled_interactive_count telemetry, and an optional screenshot captured through the same bounded CDP session when available; high-confidence AX nodes are fused back to executable action_ref values, while executable DOM candidates are salience-ranked globally across accessible frames. Cancellation is checked again after asynchronous capture and before snapshot publication, so a cancelled observe cannot leave an actionable snapshot_id in the bounded store. Use computer_act with the exact snapshot_id instead of carrying selectors across changing UI state. timeout_seconds is one end-to-end observation budget; compound screenshot/semantic/window-revalidation stages consume the remaining deadline rather than restarting it. Set include_marks=true on either surface (or legacy alias set_of_marks=true) to add numbered Set-of-Marks bounding boxes and a local SVG overlay.
+Capture a browser or desktop snapshot and use its exact snapshot_id with computer_act. Browser mode combines executable DOM refs, Chromium Accessibility, layout and navigation evidence. Request include_marks=true for numbered targets and an SVG overlay. timeout_seconds covers the entire observation; cancelled observations do not publish actionable snapshots.
 
 | Contract field | Value |
 |---|---|
@@ -1012,7 +1094,39 @@ Create a snapshot-bound browser or desktop observation. Browser mode combines ex
 {
   "type": "object",
   "additionalProperties": true,
-  "properties": {}
+  "properties": {
+    "snapshot_id": {
+      "type": "string"
+    },
+    "surface": {
+      "type": "string"
+    },
+    "captured_at": {
+      "type": "string"
+    },
+    "document_epoch": {
+      "type": "string"
+    },
+    "target": {
+      "type": "object"
+    },
+    "capture": {
+      "type": "object"
+    },
+    "capabilities": {
+      "type": "object"
+    },
+    "semantic": {
+      "type": "object"
+    },
+    "set_of_marks": {
+      "type": "array"
+    }
+  },
+  "required": [
+    "surface",
+    "snapshot_id"
+  ]
 }
 ```
 
@@ -1020,7 +1134,7 @@ Create a snapshot-bound browser or desktop observation. Browser mode combines ex
 
 **Act on computer snapshot**
 
-Perform one snapshot-bound browser or desktop action and then observe/verify the effect. Semantic targets use refs from computer_observe. Browser click/double-click/hover/scroll may use normalized_viewport coordinates from the same navigation-coherent CDP screenshot; browser drag uses a source target plus destination from that same snapshot and requires ref-to-ref or point-to-point evidence. macOS application drag uses two normalized points from the same window screenshot, and application scroll uses one normalized point plus bounded wheel deltas; both require the opt-in snapshot-bound native pixel backend and do not guess Accessibility fallbacks. Point dispatch revalidates the exact screenshot immediately before native/trusted input; browser ref drag revalidates both trusted backend identities and in-viewport geometry before any drag input; browser ref scroll revalidates the anchor identity and requires its content quad to remain in viewport before one trusted wheel event. Browser reload/back/forward also bind the observed tab URL, document epoch, and current history-list slot and revalidate those authorities immediately before the navigation mutation; stale or unavailable history authority fails before dispatch. Results distinguish dispatch_status from effect_status; unknown outcomes must be inspected before retrying. dispatch_status=unknown is driven only by fixed lower-layer mutation-settlement markers, so a resource or preflight timeout before mutation remains a definite failure. Deterministic post-observation checks expose `verification.post_checks[].evidence_source` (`browser_tab_state`, `browser_semantic`, `application_process`, `application_workspace`, `application_accessibility`, or `screenshot`) so callers can distinguish state evidence from pixel evidence. Browser post-state defaults to a compact summary plus bounded semantic delta; post_screenshot=auto avoids redundant images unless visual evidence or ambiguous dispatch requires one. Request post_observation_detail=full only when the full tree is needed. timeout_seconds is one end-to-end action budget spanning preflight, the single dispatch attempt, verification, and post-observation; internal stages receive only the remaining deadline.
+Dispatch one action bound to a computer_observe snapshot, then observe and verify within a single timeout_seconds budget. Use semantic refs or normalized_viewport coordinates from that exact snapshot. Browser drag requires two refs or two points; browser navigation rechecks the tab, document and history slot. Application drag and scroll require the opt-in native pixel backend and same-window screenshot coordinates. Stale targets or unavailable evidence fail before dispatch. Distinguish dispatch_status from effect_status and inspect unknown outcomes before retrying. Check verification.post_checks[].evidence_source for state versus screenshot evidence. Defaults: compact post-observation and post_screenshot=auto. Request post_observation_detail=full only when needed.
 
 | Contract field | Value |
 |---|---|
@@ -1387,7 +1501,61 @@ Perform one snapshot-bound browser or desktop action and then observe/verify the
 {
   "type": "object",
   "additionalProperties": true,
-  "properties": {}
+  "properties": {
+    "surface": {
+      "type": "string"
+    },
+    "action": {
+      "type": "string"
+    },
+    "snapshot_id": {
+      "type": "string"
+    },
+    "dispatch_status": {
+      "type": "string"
+    },
+    "effect_status": {
+      "type": "string"
+    },
+    "verification": {
+      "type": "object"
+    },
+    "observed_diff": {},
+    "post_snapshot_id": {},
+    "post_observation_detail": {
+      "type": "string"
+    },
+    "post_screenshot_policy": {
+      "type": "string"
+    },
+    "post_screenshot_included": {
+      "type": "boolean"
+    },
+    "post_observation": {},
+    "continuation": {
+      "type": "object"
+    },
+    "retry_guidance": {
+      "type": "object"
+    },
+    "dispatch": {},
+    "recovery": {
+      "type": "string"
+    },
+    "dispatch_error": {
+      "type": "string"
+    },
+    "post_observation_error": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "surface",
+    "action",
+    "snapshot_id",
+    "dispatch_status",
+    "effect_status"
+  ]
 }
 ```
 
@@ -1830,7 +1998,14 @@ Read the tab inventory from the paired existing Chromium profile without creatin
 {
   "type": "object",
   "additionalProperties": true,
-  "properties": {}
+  "properties": {
+    "tabs": {
+      "type": "array"
+    }
+  },
+  "required": [
+    "tabs"
+  ]
 }
 ```
 
@@ -1896,7 +2071,35 @@ Create, activate, or close tabs in the paired Chromium profile. Tab mutations ar
 {
   "type": "object",
   "additionalProperties": true,
-  "properties": {}
+  "properties": {
+    "action": {
+      "type": "string"
+    },
+    "tab_id": {
+      "type": "integer"
+    },
+    "window_id": {
+      "type": "integer"
+    },
+    "title": {
+      "type": "string"
+    },
+    "url": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string"
+    },
+    "tab_owner": {
+      "type": "string"
+    },
+    "owned_by_caller": {
+      "type": "boolean"
+    },
+    "closed": {
+      "type": "boolean"
+    }
+  }
 }
 ```
 
@@ -1955,7 +2158,35 @@ Read bounded raw serialized DOM HTML from the active or selected tab only when s
 {
   "type": "object",
   "additionalProperties": true,
-  "properties": {}
+  "properties": {
+    "tab_id": {
+      "type": "integer"
+    },
+    "title": {
+      "type": "string"
+    },
+    "url": {
+      "type": "string"
+    },
+    "frames": {
+      "type": "array"
+    },
+    "returned_bytes": {
+      "type": "integer"
+    },
+    "max_bytes": {
+      "type": "integer"
+    },
+    "frames_truncated": {
+      "type": "boolean"
+    },
+    "untrusted_content_notice": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "frames"
+  ]
 }
 ```
 
@@ -2018,7 +2249,41 @@ Inspect a bounded semantic/actionability snapshot with reusable element refs for
 {
   "type": "object",
   "additionalProperties": true,
-  "properties": {}
+  "properties": {
+    "tab_id": {
+      "type": "integer"
+    },
+    "title": {
+      "type": "string"
+    },
+    "url": {
+      "type": "string"
+    },
+    "frames": {
+      "type": "array"
+    },
+    "total_elements": {
+      "type": "integer"
+    },
+    "max_elements": {
+      "type": "integer"
+    },
+    "frames_truncated": {
+      "type": "boolean"
+    },
+    "selection": {
+      "type": "object"
+    },
+    "untrusted_content_notice": {
+      "type": "string"
+    },
+    "som_marks": {
+      "type": "array"
+    }
+  },
+  "required": [
+    "frames"
+  ]
 }
 ```
 
@@ -2140,7 +2405,23 @@ Wait until all supplied URL, load, text, and element-state conditions are satisf
 {
   "type": "object",
   "additionalProperties": true,
-  "properties": {}
+  "properties": {
+    "ok": {
+      "type": "boolean"
+    },
+    "tab_id": {
+      "type": "integer"
+    },
+    "title": {
+      "type": "string"
+    },
+    "url": {
+      "type": "string"
+    },
+    "condition": {
+      "type": "object"
+    }
+  }
 }
 ```
 
@@ -2298,7 +2579,44 @@ Perform one structured navigation or page action in the existing browser tab wit
 {
   "type": "object",
   "additionalProperties": true,
-  "properties": {}
+  "properties": {
+    "tab_id": {
+      "type": "integer"
+    },
+    "window_id": {
+      "type": "integer"
+    },
+    "title": {
+      "type": "string"
+    },
+    "url": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string"
+    },
+    "tab_metadata_verified": {
+      "type": "boolean"
+    },
+    "value_source": {
+      "type": "string"
+    },
+    "value_exposed": {
+      "type": "boolean"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "element": {
+      "type": "object"
+    },
+    "input_mode": {
+      "type": "string"
+    },
+    "trusted_input_fallback": {
+      "type": "boolean"
+    }
+  }
 }
 ```
 
@@ -2494,7 +2812,38 @@ Fill multiple fields and optionally submit a form, resolving sensitive values fr
 {
   "type": "object",
   "additionalProperties": true,
-  "properties": {}
+  "properties": {
+    "ok": {
+      "type": "boolean"
+    },
+    "fields": {
+      "type": "array"
+    },
+    "submitted": {
+      "type": "boolean"
+    },
+    "values_exposed": {
+      "type": "boolean"
+    },
+    "tab_id": {
+      "type": "integer"
+    },
+    "window_id": {
+      "type": "integer"
+    },
+    "title": {
+      "type": "string"
+    },
+    "url": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string"
+    },
+    "tab_metadata_verified": {
+      "type": "boolean"
+    }
+  }
 }
 ```
 
@@ -2558,7 +2907,27 @@ Capture the visible area of the active or target tab in the paired browser profi
 {
   "type": "object",
   "additionalProperties": true,
-  "properties": {}
+  "properties": {
+    "tab_id": {
+      "type": "integer"
+    },
+    "url": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    },
+    "tab_metadata_verified": {
+      "type": "boolean"
+    },
+    "mime_type": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "tab_id",
+    "mime_type"
+  ]
 }
 ```
 
@@ -2635,7 +3004,29 @@ Read bounded CDP network request/response summaries for a paired Chromium tab wi
 {
   "type": "object",
   "additionalProperties": true,
-  "properties": {}
+  "properties": {
+    "tab_id": {
+      "type": "integer"
+    },
+    "total_buffered": {
+      "type": "integer"
+    },
+    "returned": {
+      "type": "integer"
+    },
+    "truncated": {
+      "type": "boolean"
+    },
+    "cleared": {
+      "type": "boolean"
+    },
+    "entries": {
+      "type": "array"
+    }
+  },
+  "required": [
+    "entries"
+  ]
 }
 ```
 
@@ -2763,7 +3154,44 @@ Populate a browser file input from registered local resource files without retur
 {
   "type": "object",
   "additionalProperties": true,
-  "properties": {}
+  "properties": {
+    "ok": {
+      "type": "boolean"
+    },
+    "file_count": {
+      "type": "integer"
+    },
+    "element": {
+      "type": "object"
+    },
+    "values_exposed": {
+      "type": "boolean"
+    },
+    "tab_id": {
+      "type": "integer"
+    },
+    "window_id": {
+      "type": "integer"
+    },
+    "title": {
+      "type": "string"
+    },
+    "url": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string"
+    },
+    "tab_metadata_verified": {
+      "type": "boolean"
+    },
+    "resource_names": {
+      "type": "array"
+    },
+    "resource_contents_exposed": {
+      "type": "boolean"
+    }
+  }
 }
 ```
 
@@ -3120,7 +3548,7 @@ List effective direct-argv commands from project manifests and safe automatic pa
 
 **Run registered local command**
 
-Prefer this when the repository already defines the desired operation as a registered local command; a registered command may explicitly wrap a package-manager script. It runs the fixed argv/cwd/timeout contract without shell reinterpretation. A package script name is not implicitly registered: use run_process with the package manager argv when no registered command exists, or exec_command for ad hoc shell composition. Remote OAuth access is owner-only because arbitrary executables can read workspace credentials; delegated accounts use structured tools instead. Local stdio execution remains request-scoped. Remote execution is durable-first: the command is committed as a principal-bound one-step managed job and the response returns a job_id for read_job recovery across MCP disconnects or daemon replacement. Supply idempotency_key when retry-safe recovery of an ambiguous acceptance response is required. For a coherent workflow with several non-interactive commands, prefer a repository umbrella command or one multi-step start_job instead of issuing many one-step calls; this reduces host-visible event density without shortening execution.
+Use a registered command when the repository already defines the operation. Executes fixed argv/cwd/timeout, not shell syntax. Check list_local_commands for generated package.* commands; otherwise use run_process with package manager argv. Local stdio is request-scoped; hosted execution is owner-only and durable (preserve job_id and recovery_key).
 
 | Contract field | Value |
 |---|---|
@@ -3758,7 +4186,7 @@ Atomically replace a text fragment in one UTF-8 file while keeping the destinati
 
 **Apply structured patch**
 
-Apply a bounded Begin Patch/End Patch envelope containing add, update, move, or delete operations. Hunk context must match exactly, including indentation. Syntax errors are invalid_request; stale contexts and target collisions are typed conflicts; mutations remain serialized and transactional. A failed transaction is rolled back when possible; if rollback itself is incomplete after mutations began, the tool returns a public non-retryable patch_recovery_incomplete settlement because affected files may be partially modified and must be inspected before retrying. Set verify_syntax=true to reject the mutation when the resulting file fails syntax validation.
+Apply a bounded Begin Patch/End Patch envelope containing add, update, move, or delete operations. Hunk context must match exactly, including indentation. Syntax errors are invalid_request; stale contexts and target collisions are typed conflicts; the bridge serializes conflicting local edits and checks for intervening changes, not cross-process compare-and-swap. A patch allows up to 256 paths, 4096 hunks and 32 MiB each of source and output, with a 5 MiB envelope and per-file cap. A failed transaction is rolled back when possible; if rollback itself is incomplete after mutations began, the tool returns a public non-retryable patch_recovery_incomplete settlement because affected files may be partially modified and must be inspected before retrying. Set verify_syntax=true to reject the mutation when the resulting file fails syntax validation.
 
 | Contract field | Value |
 |---|---|
@@ -4304,7 +4732,7 @@ Create one local Git commit from the repository's existing staged index. This to
 
 **Run process directly**
 
-Run an explicit executable plus argv when no shell syntax is needed and no registered command fits. This avoids quoting, globbing, pipelines, and redirection, but it is not a sandbox; use exec_command when Bash composition is the convenient choice. Remote OAuth access is owner-only because arbitrary executables can read workspace credentials; delegated accounts use structured tools instead. Local stdio execution remains request-scoped. Remote execution is durable-first: the argv is committed as a principal-bound one-step managed job and the response returns a job_id for read_job recovery across MCP disconnects or daemon replacement. Supply idempotency_key when retry-safe recovery of an ambiguous acceptance response is required. For a coherent workflow with several non-interactive commands, prefer a repository umbrella command or one multi-step start_job instead of issuing many one-step calls; this reduces host-visible event density without shortening execution.
+Run an explicit executable plus argv when no shell syntax is needed and no registered command fits. No shell expansion or sandbox. Use exec_command for pipelines. Local stdio is request-scoped; hosted execution is owner-only and durable (preserve job_id and recovery_key).
 
 | Contract field | Value |
 |---|---|
@@ -4437,7 +4865,7 @@ Run an explicit executable plus argv when no shell syntax is needed and no regis
 
 **Start process session**
 
-Start a direct argv process without a shell and retain bounded stdout, stderr, and stdin state across MCP calls. Cancellation before spawn is definite. If cancellation or deadline arrives after the child has spawned but before the start result settles, the server requests termination and returns a public non-retryable unknown outcome with the allocated session_id; the retained session remains inspectable so callers can verify its state instead of starting the command again blindly. Process sessions are daemon-lifetime state: use start_job/read_job when work must survive a Machine Bridge daemon restart, service replacement, or MCP disconnect. For an authorized remote call on macOS, a successfully admitted session keeps an idle-sleep assertion for the child lifetime; this does not override explicit sleep or lid-close behavior. Remote OAuth process-session access is owner-only because arbitrary executables can read workspace credentials.
+Start a direct argv process without a shell, retaining bounded stdin/stdout/stderr for interactive use. Sessions last only for this daemon. Use start_job for durable work. Pre-spawn cancellation is definite; after spawn an interruption can leave a non-retryable unknown outcome. Inspect the returned session_id rather than spawning again. Hosted access is owner-only.
 
 | Contract field | Value |
 |---|---|
@@ -4834,7 +5262,7 @@ Terminate a live server-managed process tree with graceful or forced termination
 
 **Diagnose runtime layers**
 
-Run fixed, non-user-controlled local probes and return privacy-safe control-plane state to distinguish MCP policy, local filesystem, process-spawn, shell, managed-job storage, resource-admission, relay, event-density, and operating-system-suspension evidence. Owner/local diagnostics include bounded managed-job churn, content-free recent security-audit tool-call aggregates, bounded resource-waiter summaries with current pre-spawn admission reasons, and on macOS bounded sleep-history correlation for both runtime stalls and the most recently recovered relay outage; they never expose tool arguments/results, waiter IDs/tokens/PIDs, private paths, or raw power logs. A successful response proves the request reached the local daemon; it cannot diagnose a host refusal that blocks the tool call itself or observe ChatGPT final-message receipt.
+Use fixed, privacy-safe probes to distinguish local runtime, filesystem, shell, process, job, admission and relay issues. Owner/local views include bounded churn, audit pressure, resource waiters and macOS sleep correlation. Success proves a call reached the daemon, not host delivery. A call blocked before reaching this server cannot be diagnosed here.
 
 | Contract field | Value |
 |---|---|
@@ -5313,7 +5741,7 @@ Validate and persist a durable managed-job draft without starting any process. T
 
 **Start managed job**
 
-Durably accept a detached argv-based job with ordered steps, job-scoped temporary files, guaranteed-attempt finally steps, and optional depends_on links to existing managed jobs. The independent local runner continues if the MCP connection disappears. Dependencies are evaluated from durable managed-job terminal state rather than blind artifact polling: while an upstream job is active the dependent job remains queued in current_phase=dependency_wait without spawning its main child, then proceeds after all dependencies succeed or terminates with error_class=dependency_failed if an upstream later fails. A transient dependency-state read classified as permission_denied, identity_changed, or generic resource_unavailable receives a fixed 45-second recovery grace; one successful read clears that grace, while persistent unavailability fails closed as dependency_unavailable and missing/integrity/witness-invalid evidence remains immediate failure. Staged or already-failed dependencies are rejected before acceptance. On macOS, an authorized remote account job keeps a runner-owned idle-sleep assertion only after the runner ownership claim is confirmed and persisted account ownership is validated, then through dependency wait, admission, steps, cleanup, and terminal persistence; local managed jobs do not acquire this remote-continuity assertion, and it does not override explicit sleep or lid-close behavior. Use an idempotency_key to deduplicate an uncertain retry while the original job record is retained; eviction/retention expiry ends that deduplication window, so this is not permanent exactly-once execution. Use {{temp:name}}, {{resource:name}}, env_resources, or stdin_resource; registered resource contents never enter MCP arguments. Each main/finally step defaults to 600 seconds and may explicitly request up to 21600 seconds (six hours); use this managed-job surface when one continuous command legitimately needs more than the 600-second durable one-step process limit. Hosted start_job keeps the original response open for the short initial-settlement window advertised by server_info.tool_delivery. If the accepted job reaches terminal state inside that window, the same response includes its terminal result with follow_up_read_required=false; otherwise it preserves the original job_id/recovery envelope with follow_up_read_required=true and normal read_job continuation. This response coalescing does not change durable ownership, dependency waiting, resource admission, or step execution deadlines. For one coherent non-interactive workflow, prefer one multi-step managed job over a chain of one-step process carriers so host-visible event density stays bounded. Do not split a long task merely to satisfy an assumed host deadline, and do not use the user as a polling clock. Optional continuation_mode=task_supervisor is a narrow durable-task ownership declaration: use it only when this job's own reviewed plan already encapsulates all remaining noninteractive task work. Machine Bridge validates the persisted declaration, active state, and current monitor claim but cannot infer conversation-level completeness; that completeness is an owner/caller semantic assertion. It does not grant the Job Monitor execution authority and must be omitted for ordinary child jobs.
+Start a detached, durable argv plan. Prefer one multi-step job for a coherent non-interactive workflow. Use temporary_files, registered resource placeholders, env_resources or stdin_resource; never pass resource contents. Main and idempotent finally_steps default to 600 seconds per step and allow up to 21600 seconds (six hours). depends_on waits without spawning; only successful dependencies release work. A failed upstream yields dependency_failed. Use an idempotency_key to recover ambiguous acceptance with the exact same arguments, only while retained; this is not permanent exactly-once execution. Preserve job_id for read_job. A terminal initial result needs no follow-up. While active, continue bounded reads when the result is needed; do not use the user as a polling clock. Declare continuation_mode=task_supervisor only if the reviewed plan owns all remaining non-interactive work. This is an owner/caller semantic assertion; a status monitor alone never transfers task ownership.
 
 | Contract field | Value |
 |---|---|
@@ -5668,7 +6096,7 @@ List detached managed-job recovery state without step output. Primary jobs windo
 
 **Read managed job**
 
-Return one managed job status plus bounded, resource-redacted step results. current_phase=dependency_wait means an accepted dependent job is waiting locally for declared depends_on jobs and has not spawned its main child; dependency_pending_count decreases as upstream jobs settle, all-success releases execution, and a later upstream failure terminates the dependent with result.error_class=dependency_failed. current_phase=resource_admission means the runner is still in cooperative pre-spawn resource admission and no child for that step has started yet. Hosted active reads are server-paced: terminal settlement returns on the next bounded poll, nonterminal progress is coalesced for at least thirty seconds by default, and current_step-only churn does not wake a host call by itself. This reduces host-visible event density without shortening the managed job. A planned local-daemon restart settles an in-flight hosted read_job as retryable unavailable with recovery.mode=read_same_job and the original job_id; hosted callers must also retain the recovery_key issued with acceptance and recover by reading that same job_id plus recovery_key after reconnect, never by resubmitting its business side effect. Completed step results keep duration_ms as total orchestration duration; local/owner reads additionally expose resource_admission_ms as the pre-spawn portion, while delegated non-owner reads omit that machine-user scheduling timing. Registered resource paths and contents are never returned. A valid job_id whose retained record no longer exists fails with typed not_found; absence of retained state is not proof that the underlying operation never executed, so callers must not blindly resubmit side effects.
+Read durable status and bounded, resource-redacted results. dependency_wait and resource_admission precede the current step, not necessarily all effects. After reconnect, read the same job_id with its hosted recovery_key; never resubmit a side effect because a reply was lost. A typed not_found means no retained record, not proof of non-execution. Cancellation does not imply rollback; recovered means recovery cleanup, not business success. Check main_outcome, step dispatch_state and result_persisted before assuming success. duration_ms covers total orchestration; local/owner results may include resource_admission_ms.
 
 | Contract field | Value |
 |---|---|
@@ -5720,6 +6148,9 @@ Return one managed job status plus bounded, resource-redacted step results. curr
     "status": {
       "type": "string"
     },
+    "main_outcome": {
+      "type": "string"
+    },
     "created_at": {
       "type": "string"
     },
@@ -5758,12 +6189,16 @@ Return one managed job status plus bounded, resource-redacted step results. curr
     },
     "dependency_pending_count": {
       "type": "integer"
+    },
+    "result": {
+      "type": "object"
     }
   },
   "required": [
     "job_id",
     "name",
     "status",
+    "main_outcome",
     "created_at",
     "started_at",
     "finished_at",
@@ -5791,7 +6226,7 @@ Return one managed job status plus bounded, resource-redacted step results. curr
 
 **Cancel managed job**
 
-Request cancellation of a detached managed job. The runner terminates the active process tree and still attempts declared finally steps and local resource cleanup.
+Request cancellation of a detached managed job. cancellation_outcome=requested is not a rollback or proof of termination. Read the same job to verify its terminal result and attempted cleanup; earlier steps may already have completed.
 
 | Contract field | Value |
 |---|---|
@@ -5836,6 +6271,9 @@ Request cancellation of a detached managed job. The runner terminates the active
     "status": {
       "type": "string"
     },
+    "main_outcome": {
+      "type": "string"
+    },
     "created_at": {
       "type": "string"
     },
@@ -5878,6 +6316,9 @@ Request cancellation of a detached managed job. The runner terminates the active
     "cancellation_requested": {
       "type": "boolean"
     },
+    "cancellation_outcome": {
+      "type": "string"
+    },
     "cleanup_will_run": {
       "type": "boolean"
     },
@@ -5895,6 +6336,7 @@ Request cancellation of a detached managed job. The runner terminates the active
     "job_id",
     "name",
     "status",
+    "main_outcome",
     "created_at",
     "started_at",
     "finished_at",
@@ -5914,7 +6356,8 @@ Request cancellation of a detached managed job. The runner terminates the active
     "artifact_cleanup_error_class",
     "dependency_total",
     "dependency_pending_count",
-    "cancellation_requested"
+    "cancellation_requested",
+    "cancellation_outcome"
   ]
 }
 ```
@@ -5923,7 +6366,7 @@ Request cancellation of a detached managed job. The runner terminates the active
 
 **Execute shell command**
 
-Run Bash-compatible shell composition in the workspace: pipelines, redirection, globbing, conditionals, or compact multi-command probes. This is the convenient general escape hatch, not a sandbox, and has the local user's operating-system authority. Prefer run_local_command for an existing fixed project command and run_process when no shell syntax is needed. Remote OAuth access is owner-only because arbitrary executables can read workspace credentials; delegated accounts use structured tools instead. Local stdio execution remains request-scoped. Remote execution is durable-first: the shell argv is committed as a principal-bound one-step managed job and the response returns a job_id for read_job recovery across MCP disconnects or daemon replacement. Supply idempotency_key when retry-safe recovery of an ambiguous acceptance response is required. For a coherent workflow with several non-interactive commands, prefer one multi-step start_job or a repository umbrella command instead of a chain of one-step shell calls; this reduces host-visible event density without shortening execution.
+Run workspace shell commands including pipelines, redirection and globbing. Windows uses PowerShell; other systems prefer /bin/zsh, then /bin/bash, then /bin/sh. Do not assume Bash syntax. This general escape hatch runs with the local user's OS authority, not in a sandbox. Prefer run_local_command for fixed commands and run_process for explicit argv. Local stdio is request-scoped; hosted execution is owner-only and durable (preserve job_id and recovery_key).
 
 | Contract field | Value |
 |---|---|

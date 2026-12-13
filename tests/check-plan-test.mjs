@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { readdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { directNodeTestFiles } from "../scripts/check-runner.mjs";
+import { coverageTasksForPlan } from "../scripts/full-coverage.mjs";
+import { COVERAGE_FIXTURE_TESTS, directNodeTestFiles } from "../scripts/check-runner.mjs";
 import { bundleTaskTimeouts } from "../scripts/lib/release.mjs";
 import {
   FAST_CHECK_TASKS,
@@ -13,6 +14,7 @@ import {
   PLATFORM_ONLY_CHECK_TASKS,
   QUICK_CHECK_TASKS,
   SERIAL_FAST_CHECK_TASKS,
+  SOURCE_ONLY_CHECK_TASKS,
   checkTasks,
 } from "../scripts/check-plan.mjs";
 
@@ -39,21 +41,32 @@ for (const [name, tasks] of Object.entries({
   assert.equal(new Set(tasks).size, tasks.length, `${name} check plan contains duplicate tasks`);
 }
 for (const task of FULL_CHECK_TASKS) assert.equal(typeof scripts[task], "string", `check plan references missing package script: ${task}`);
-// A test file no plan task runs cannot fail, so it protects nothing. Keep every test reachable
-// from a planned package script or from the curated coverage-fixture list.
-const plannedCommands = FULL_CHECK_TASKS.map((task) => String(scripts[task] || ""));
-const runnerSource = await readFile(new URL("../scripts/check-runner.mjs", import.meta.url), "utf8");
+// Check exact executable argv, not substrings in unrelated script text.
+const executableFiles = new Set(FULL_CHECK_TASKS.flatMap((task) => directNodeTestFiles(task, scripts)));
 for (const name of readdirSync(new URL("../tests", import.meta.url))) {
   if (!/(?:-|\.)test\.(?:mjs|js)$/.test(name)) continue;
-  const reachable = plannedCommands.some((command) => command.includes(`tests/${name}`)) || runnerSource.includes(`tests/${name}`);
-  assert(reachable, `test file is not reachable from any check plan task: tests/${name}`);
+  assert(executableFiles.has(`tests/${name}`), `test file is not reachable from any check plan task: tests/${name}`);
 }
+const producers = coverageTasksForPlan(FULL_CHECK_TASKS, scripts);
+assert.deepEqual(new Set([...producers.values()].flat()), new Set(COVERAGE_FIXTURE_TESTS));
+assert.deepEqual(producers.get("managed-jobs:test"), ["tests/managed-jobs-test.mjs", "tests/managed-job-terminal-maintenance-test.mjs"]);
+assert.equal(producers.get("agent-audit:test").length, 2);
+assert.throws(() => coverageTasksForPlan(FULL_CHECK_TASKS.filter((task) => task !== "browser-bridge:test"), scripts), /missing before gate/);
+for (const changed of ["preagent-audit:test", "postagent-audit:test", "agent-audit:test"]) {
+  const altered = { ...scripts, [changed]: "node fixture.mjs && node other.mjs" };
+  assert.deepEqual(directNodeTestFiles("agent-audit:test", altered), []);
+  assert.throws(() => coverageTasksForPlan(FULL_CHECK_TASKS, altered), /missing before gate/);
+}
+const platformTasks = new Set(PLATFORM_CHECK_TASKS);
+assert.deepEqual(FAST_CHECK_TASKS.filter((task) => !platformTasks.has(task)), SOURCE_ONLY_CHECK_TASKS);
+for (const task of SOURCE_ONLY_CHECK_TASKS) assert(!directNodeTestFiles(task, scripts).some((file) => file.startsWith("tests/")));
 for (const task of SERIAL_FAST_CHECK_TASKS) assert(FAST_CHECK_TASKS.includes(task), `serial fast task is not in the fast plan: ${task}`);
 assert.equal(new Set(SERIAL_FAST_CHECK_TASKS).size, SERIAL_FAST_CHECK_TASKS.length, "serial fast task list contains duplicates");
 for (const task of ["coverage:test", "browser-bridge:test", "package:test", "sbom:test", "install:test", "stdio:integration-test", "worker:integration-test", "oauth-browser:test"]) {
   assert(FULL_ONLY_CHECK_TASKS.includes(task), `environment-sensitive task is not full-only: ${task}`);
 }
 assert.deepEqual(FULL_PREFLIGHT_CHECK_TASKS, ["sbom:test"], "full plan lost its cheap exact-dependency/SBOM preflight");
+assert.deepEqual(new Set(PLATFORM_ONLY_CHECK_TASKS.filter((task) => !platformTasks.has(task))), new Set());
 assert(FULL_CHECK_TASKS[0] === "sbom:test"
   && FULL_CHECK_TASKS.indexOf("sbom:test") < FULL_CHECK_TASKS.indexOf("managed-jobs:test")
   && FULL_CHECK_TASKS.indexOf("sbom:test") < FULL_CHECK_TASKS.indexOf("coverage:test"),

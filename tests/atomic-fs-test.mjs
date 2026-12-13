@@ -8,6 +8,7 @@ import {
 } from "../src/local/core/exclusive-file.mjs";
 import { publicError } from "../src/local/core/errors.mjs";
 import { WorkspaceFileService, assertNoResolvedPatchCollisions, atomicWriteText, commitPatchTransaction, sha256 } from "../src/local/files/workspace-file-service.mjs";
+import "./fixtures/file-work-budget.mjs";
 import { renameWithRetry } from "../src/local/files/workspace-transaction.mjs";
 
 const root = await mkdtemp(join(tmpdir(), "mbm-atomic-replace-test-"));

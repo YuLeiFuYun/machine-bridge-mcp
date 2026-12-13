@@ -71,3 +71,25 @@ function headingSlugsFor(content) {
   }
   return slugs;
 }
+
+// The changelog describes commands at their historical revisions. Literal
+// placeholders such as "npm run <name>" do not declare an executable target.
+function unknownNpmCommands(text, scripts) {
+  const names = text.matchAll(/\bnpm[ \t]+run(?:-script)?[ \t]+([\w][\w.:-]*[\w-]|\w)\b/g);
+  return [...new Set([...names].map((entry) => entry[1]).filter((name) => !Object.hasOwn(scripts, name)))];
+}
+
+test("current Markdown npm run commands name actual package scripts", () => {
+  const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
+  const { scripts } = JSON.parse(readFileSync(join(root, "package.json")));
+  assert.deepEqual(unknownNpmCommands("npm run <name>\nnpm run check -- --flag\nnpm run vanished:test.\nnpm run constructor", scripts),
+    ["vanished:test", "constructor"]);
+  for (const file of [...walkMarkdown(join(root, "docs")), ...readdirSync(root)
+    .filter((name) => name.endsWith(".md") && name !== "CHANGELOG.md").map((name) => join(root, name))]) {
+    assert.deepEqual(unknownNpmCommands(readFileSync(file, "utf8"), scripts), [], relative(root, file));
+  }
+  const guide = readFileSync(join(root, "docs", "TESTING.md"), "utf8");
+  for (const [, name] of guide.matchAll(/`((?:test:[\w-]+|[\w:-]+:test))`/g)) {
+    assert.ok(Object.hasOwn(scripts, name), `stale testing guide entry: ${name}`);
+  }
+});

@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { compileToolArgumentValidators } from "../src/shared/tool-argument-validation.mjs";
+import { workspaceTools } from "../src/worker/mcp/tool-catalog.ts";
+import * as contract from "../src/shared/mcp-task-contract.mjs";
+import { McpProtocolError } from "../src/shared/mcp-protocol.mjs";
 import { dispatchWorkerTaskOperation, createWorkerTaskSeed } from "../src/worker/mcp/tasks.ts";
 import { McpTaskStore, MAX_MCP_TASK_RESULT_BYTES } from "../src/worker/mcp/task-store.ts";
 import { statusMessageFor, taskStatusForJob } from "../src/worker/mcp/tasks.ts";
@@ -83,11 +87,47 @@ function taskViewRequest(method, id, idValue, clientCapabilities = capabilities)
   return request(method, id, { taskId: idValue }, clientCapabilities);
 }
 
+// The durable job vocabulary is exact: only business success can release a dependency.
+assert.equal(contract.isSuccessfulJobStatus({ status: "recovered" }), false);
+assert.equal(contract.isSuccessfulJobStatus({ status: "succeeded", result_persisted: false }), false);
+assert.equal(contract.isSuccessfulJobStatus({ status: "succeeded", result_persisted: true }), true);
+assert.equal(contract.isSuccessfulJobStatus({ status: "succeeded" }), true);
+assert.equal(taskStatusForJob("recovered"), "completed");
+assert.match(statusMessageFor({ status: "recovered" }, "completed"), /cleanup/i);
+for (const status of ["cancelled", "cancelled_before_start", "expired_before_start", "cancelled_cleanup_failed"]) {
+  assert.equal(taskStatusForJob(status), "cancelled");
+}
+for (const status of ["cancelled_unknown", ["succeeded"], "SUCCEEDED", "constructor", "__proto__", null]) {
+  assert.equal(taskStatusForJob({ status }), null);
+  assert.equal(contract.isSuccessfulJobStatus({ status }), false);
+}
+for (const method of ["tasks/get", "tasks/update", "tasks/cancel"]) {
+  assert.equal(contract.isMcpTaskMethod(method), true);
+  assert.equal(contract.validateMcpTaskRequest(request(method, 1, { taskId: taskId(), inputResponses: {} })), taskId());
+  assert.throws(() => contract.validateMcpTaskRequest(taskViewRequest(method, 1, taskId(), {})),
+    (e) => e instanceof McpProtocolError && e.code === -32021 && Boolean(e.data.requiredCapabilities.extensions[MCP_TASK_EXTENSION_ID]));
+}
+for (const method of ["tasks/list", "tasks/result", "constructor", "toString"]) {
+  assert.equal(contract.isMcpTaskMethod(method), false);
+  assert.throws(() => contract.validateMcpTaskRequest(request(method, 1)), { code: -32601 });
+}
+for (const params of [{ task_id: taskId() }, { taskId: [taskId()] }, { taskId: taskId(), input_responses: {} },
+  { taskId: taskId(), inputResponses: [] }, { taskId: taskId() }]) {
+  assert.throws(() => contract.validateMcpTaskRequest(request("tasks/update", 1, params)), { code: -32602 });
+}
+const taskFilter = (taskIds, caps) => request("subscriptions/listen", 1, { notifications: { taskIds } }, caps);
+assert.throws(() => contract.validateMcpTaskSubscription(taskFilter([taskId()], {})), { code: -32021 });
+for (const ids of [null, {}, ["bad"], Array(129).fill(taskId())]) {
+  assert.throws(() => contract.validateMcpTaskSubscription(taskFilter(ids)), { code: -32602 });
+}
+contract.validateMcpTaskSubscription(taskFilter([taskId()]));
+contract.validateMcpTaskSubscription(request("subscriptions/listen", 1, { notifications: {} }, {}));
+
 // Task creation is capability-gated and must commit durable state before replying.
 {
   const seed = await createWorkerTaskSeed({
     name: "start_job",
-    result: { job_id: taskId(), status: "queued", recovery_key: recoveryKey, control_key: controlKey },
+    result: { job_id: taskId(), accepted: true, status: "queued", recovery_key: recoveryKey, control_key: controlKey },
     authorized, clientCapabilities: capabilities, store, resolveCredentials, now,
   });
   assert.equal(seed.taskId, taskId());
@@ -96,21 +136,30 @@ function taskViewRequest(method, id, idValue, clientCapabilities = capabilities)
   assert.equal(await store.get(taskId(), authorized, now) !== null, true);
   assert.equal(await createWorkerTaskSeed({
     name: "read_file",
-    result: { job_id: taskId("b"), status: "queued", recovery_key: recoveryKey, control_key: controlKey },
+    result: { job_id: taskId("b"), accepted: true, status: "queued", recovery_key: recoveryKey, control_key: controlKey },
     authorized, clientCapabilities: capabilities, store, resolveCredentials, now,
   }), null, "ordinary synchronous tools must not be task-augmented");
   assert.equal(await createWorkerTaskSeed({
     name: "start_job",
-    result: { job_id: taskId("c"), status: "queued", recovery_key: recoveryKey, control_key: controlKey },
+    result: { job_id: taskId("c"), accepted: true, status: "queued", recovery_key: recoveryKey, control_key: controlKey },
     authorized, clientCapabilities: {}, store, resolveCredentials, now,
   }), null, "task creation must require the per-request extension capability");
   assert.equal(await createWorkerTaskSeed({
     name: "start_job",
-    result: { job_id: taskId("d"), status: "queued", recovery_key: recoveryKey, control_key: controlKey },
+    result: { job_id: taskId("d"), accepted: true, status: "queued", recovery_key: recoveryKey, control_key: controlKey },
     authorized, clientCapabilities: capabilities, store,
     resolveCredentials: async () => ({ recovery_key: "mcp_jr_" + "C".repeat(43), control_key: controlKey }),
     now,
   }), null, "a mismatched capability must not create a task");
+}
+
+// Capability checks cannot turn a negative acceptance or another tool into this task.
+for (const extra of [{}, { accepted: false }, { accepted: true, source_tool: "run_process" }]) {
+  assert.equal(await createWorkerTaskSeed({
+    name: "start_job",
+    result: { job_id: taskId("x"), status: "queued", recovery_key: recoveryKey, control_key: controlKey, ...extra },
+    authorized, clientCapabilities: capabilities, store, resolveCredentials, now,
+  }), null);
 }
 
 // Concurrent working tasks are no longer capped at a low global task slot limit.
@@ -119,11 +168,23 @@ function taskViewRequest(method, id, idValue, clientCapabilities = capabilities)
   for (const suffix of ["i", "j", "k", "l", "m", "n"]) {
     const seed = await createWorkerTaskSeed({
       name: "start_job",
-      result: { job_id: taskId(suffix), status: "queued", recovery_key: recoveryKey, control_key: controlKey },
+      result: { job_id: taskId(suffix), accepted: true, status: "queued", recovery_key: recoveryKey, control_key: controlKey },
       authorized, clientCapabilities: capabilities, store: multiStore, resolveCredentials, now,
     });
     assert.notEqual(seed, null, `concurrent working task ${suffix} was unexpectedly rejected`);
   }
+}
+
+function settledJob(id, status = "succeeded", stdout = "completed output") {
+  return {
+    job_id: id, name: "owned", status, approval: "mcp", plan_sha256: "a".repeat(64),
+    dependency_total: 0, dependency_pending_count: 0, result_persisted: true,
+    result: {
+      job_id: id, name: "owned", status, finished_at: new Date(now).toISOString(),
+      steps: [{ index: 0, code: status === "succeeded" ? 0 : 1, stdout, stdout_truncated_bytes: 18,
+        stdout_omitted_bytes: 24, dispatch_state: "settled" }], finally_steps: [],
+    },
+  };
 }
 
 const invokerCalls = [];
@@ -133,16 +194,16 @@ const invoker = async ({ name, args }) => {
   if (name === "read_job") {
     if (args.recovery_key !== recoveryKey) throw new Error("recovery capability was not forwarded");
     if (jobStatus === "succeeded") {
-      return { status: "succeeded", steps: [{ stdout: "completed output" }], error_class: null };
+      return settledJob(args.job_id);
     }
     if (jobStatus === "cancelled_before_start") {
-      return { status: "cancelled_before_start", steps: [], error_class: "cancelled" };
+      return { ...settledJob(args.job_id, jobStatus), error_class: "cancelled" };
     }
-    return { status: jobStatus, current_phase: "execute", current_step: 0 };
+    return { job_id: args.job_id, status: jobStatus, current_phase: "execute", current_step: 0 };
   }
   if (name === "cancel_job") {
     assert.equal(args.control_key, controlKey, "cancellation must use the control capability");
-    return { status: "cancellation_requested" };
+    return { job_id: args.job_id, status: "running", cancellation_requested: true, cancellation_outcome: "requested" };
   }
   throw new Error("unexpected tool: " + name);
 };
@@ -203,12 +264,71 @@ const invoker = async ({ name, args }) => {
   assert.equal(repeated.message.result.result.content[0].text, cached.content[0].text);
 }
 
+// The task is the original tools/call, not read_job. Validate against each advertised output.
+{
+  const names = ["start_job", "exec_command", "run_process", "run_local_command"];
+  const selected = new Set(names);
+  const definitions = workspaceTools.filter((tool) => selected.has(tool.name));
+  const validators = compileToolArgumentValidators(definitions.map(({ name, outputSchema }) => ({ name, inputSchema: outputSchema })));
+  assert.equal(definitions.length, names.length);
+  for (const name of names) {
+    const data = new MemoryDurableObjectStorage();
+    const local = new McpTaskStore(data);
+    for (const [index, status] of ["succeeded", "failed", "recovered", "succeeded_cleanup_failed"].entries()) {
+      const id = taskId(String(index));
+      const result = { job_id: id, accepted: true, status: "running", recovery_key: recoveryKey, control_key: controlKey };
+      const seed = await createWorkerTaskSeed({ name, result, authorized, clientCapabilities: capabilities,
+        store: local, resolveCredentials, now });
+      assert.equal(seed.taskId, id);
+      const poll = (read) => dispatchWorkerTaskOperation(taskViewRequest("tasks/get", 7, id), read,
+        "https://example.test", authorized, signal, local, resolveCredentials, serverInfo);
+      const raw = { ...settledJob(id, status), recovery_key: recoveryKey, control_key: controlKey };
+      if (status === "failed") {
+        raw.result.steps[0].failure_allowed = true;
+        raw.result.steps[0].additional_errors = [{ error_class: "resource_error", error_reason: "lease_release_failed",
+          private_detail: recoveryKey }];
+        raw.result.dependency_failure = { error_class: "dependency_failed", dependency_job_id: taskId("z"),
+          dependency_status: "recovered", control_key: controlKey };
+      }
+      if (status === "recovered") {
+        raw.recovery_history = [{ attempt: 1, at: new Date(now).toISOString(), reason: "runner_interrupted", recovery_key: recoveryKey }];
+      }
+      const answer = (await poll(async () => raw)).message.result;
+      assert.equal(answer.status, "completed");
+      assert.equal(answer.result.isError, status !== "succeeded");
+      const output = answer.result.structuredContent;
+      assert.deepEqual(validators.validate(name, output).issues, [], name + " task output is inconsistent with its declaration");
+      const declared = definitions.find((tool) => tool.name === name).outputSchema.properties;
+      for (const key of Object.keys(output)) assert(Object.hasOwn(declared, key), name + " missing declared field " + key);
+      assert.equal(output.job_id, id);
+      assert.equal(output.follow_up_read_required, false);
+      assert.equal(output.result.steps[0].stdout_truncated_bytes, 18);
+      assert.equal(output.result.steps[0].stdout_omitted_bytes, 24);
+      if (status === "failed") {
+        assert.equal(output.result.steps[0].failure_allowed, true);
+        assert.deepEqual(output.result.steps[0].additional_errors,
+          [{ error_class: "resource_error", error_reason: "lease_release_failed" }]);
+      }
+      if (status === "failed") assert.deepEqual(output.result.dependency_failure, {
+        error_class: "dependency_failed", dependency_job_id: taskId("z"), dependency_status: "recovered",
+      });
+      if (status === "recovered") assert.deepEqual(output.recovery_history,
+        [{ attempt: 1, at: new Date(now).toISOString(), reason: "runner_interrupted" }]);
+      assert.equal(output.source_tool, name);
+      const cached = await local.getResult(id, authorized);
+      assert.doesNotMatch(JSON.stringify(cached), /mcp_j[cr]_[A-Za-z0-9_-]{43}/u);
+      assert.deepEqual((await poll(async () => assert.fail("terminal job re-read"))).message.result, answer);
+    }
+  }
+}
+
 // Capability failures, authorization scoping, and removal of the old task API.
 {
   const missing = await dispatchWorkerTaskOperation(
     taskViewRequest("tasks/get", 4, taskId(), {}), invoker, "https://example.test", authorized,
     signal, store, resolveCredentials, serverInfo,
   );
+  assert.equal(missing.status, 400);
   assert.equal(missing.message.error.code, -32021);
   assert.deepEqual(missing.message.error.data.requiredCapabilities.extensions[MCP_TASK_EXTENSION_ID], {});
 
@@ -217,7 +337,7 @@ const invoker = async ({ name, args }) => {
     taskViewRequest("tasks/get", 5, taskId()), invoker, "https://example.test", otherPrincipal,
     signal, store, resolveCredentials, serverInfo,
   );
-  assert.equal(unauthorized.message.error.code, -32000);
+  assert.equal(unauthorized.message.error.code, -32602);
 
   assert.equal(await dispatchWorkerTaskOperation(
     request("tasks/list", 6), invoker, "https://example.test", authorized,
@@ -285,7 +405,7 @@ const invoker = async ({ name, args }) => {
   );
   assert.equal(cancelled.message.result.resultType, "complete");
   assert.equal(Object.keys(cancelled.message.result).filter((key) => key !== "resultType" && key !== "_meta").length, 0);
-  assert.equal((await store.get(activeId, authorized)).status, "cancelled", "tasks/cancel must immediately persist cancelled state");
+  assert.equal((await store.get(activeId, authorized)).status, "working", "a cancellation request must not manufacture terminal state");
 
   jobStatus = "cancelled_before_start";
   const cancelledState = await dispatchWorkerTaskOperation(
@@ -295,6 +415,49 @@ const invoker = async ({ name, args }) => {
   assert.equal(cancelledState.message.result.status, "cancelled");
   assert.equal("result" in cancelledState.message.result, false);
   jobStatus = "running";
+}
+
+// Cancellation can race a terminal poll. New and legacy records follow the durable job.
+{
+  const id = taskId("r");
+  const fresh = new McpTaskStore(new MemoryDurableObjectStorage());
+  const dispatch = (method, read) => dispatchWorkerTaskOperation(taskViewRequest(method, 9, id), read,
+    "https://example.test", authorized, signal, fresh, resolveCredentials, serverInfo);
+  await fresh.create(id, authorized, now, "start_job");
+  for (const read of [() => ({ status: "cancelled_later" }), () => settledJob(taskId("t")),
+    () => ({ ...settledJob(id), result: { ...settledJob(id).result, status: "failed" } }),
+    () => ({ ...settledJob(id), main_outcome: "succeeded", result: { ...settledJob(id).result, main_outcome: "failed" } }),
+    () => ({ ...settledJob(id), result: null }), () => ({ ...settledJob(id), status: ["succeeded"] })]) {
+    assert.equal((await dispatch("tasks/get", read)).message.error.code, -32603);
+    assert.equal((await fresh.get(id, authorized)).status, "working");
+  }
+  const late = Promise.withResolvers();
+  const invoked = Promise.withResolvers();
+  const requestCancel = dispatch("tasks/cancel", async () => { invoked.resolve(); return late.promise; });
+  await invoked.promise;
+  assert.equal((await dispatch("tasks/cancel", async () => ({ cancellation_requested: true }))).message.result.resultType, "complete");
+  assert.equal((await dispatch("tasks/get", async () => settledJob(id))).message.result.status, "completed");
+  late.resolve({ cancellation_requested: false, already_finished: true, cancellation_outcome: "already_finished" });
+  assert.equal((await requestCancel).message.result.resultType, "complete");
+  assert.equal((await dispatch("tasks/cancel", async () => assert.fail("duplicate cancellation"))).message.result.resultType, "complete");
+  assert.equal((await fresh.get(id, authorized)).status, "completed");
+  const legacy = new McpTaskStore(new MemoryDurableObjectStorage());
+  await legacy.create(id, authorized, now);
+  await legacy.updateStatus(id, authorized, "cancelled", "Execution was cancelled.");
+  const reconciled = await dispatchWorkerTaskOperation(taskViewRequest("tasks/get", 11, id), async () => settledJob(id),
+    "https://example.test", authorized, signal, legacy, resolveCredentials, serverInfo);
+  assert.equal(reconciled.message.result.status, "completed");
+
+  const recoveredId = taskId("u");
+  await legacy.create(recoveredId, authorized, now);
+  await legacy.updateStatus(recoveredId, authorized, "completed", "Execution completed.", {
+    structuredContent: settledJob(recoveredId, "recovered"), isError: false,
+  });
+  const corrected = await dispatchWorkerTaskOperation(taskViewRequest("tasks/get", 12, recoveredId),
+    async () => assert.fail("legacy cached result missing"), "https://example.test", authorized, signal, legacy,
+    resolveCredentials, serverInfo);
+  assert.equal(corrected.message.result.result.isError, true);
+  assert.match(corrected.message.result.statusMessage, /cleanup/i);
 }
 
 // Terminal result storage enforces a 32 MiB LRU eviction budget without dropping newest results.
@@ -384,8 +547,8 @@ const invoker = async ({ name, args }) => {
     recordError: () => {},
     cancelClientRequest: async () => {},
     callTool: async ({ name }) => {
-      if (name === "start_job") return { job_id: controllerTaskId, status: "queued", recovery_key: recoveryKey, control_key: controlKey };
-      if (name === "read_job") return { status: "succeeded", steps: [{ stdout: "controller result" }], error_class: null };
+      if (name === "start_job") return { job_id: controllerTaskId, accepted: true, status: "queued", recovery_key: recoveryKey, control_key: controlKey };
+      if (name === "read_job") return settledJob(controllerTaskId, "succeeded", "controller result");
       throw new Error("unexpected controller tool: " + name);
     },
   });

@@ -87,7 +87,7 @@ const MAX_SEARCH_RESULT_BYTES = 1024 * 1024;
  * @property {(context: unknown) => void} throwIfCancelled
  * @property {(root: string, onFile: (full: string) => Promise<boolean>, context: unknown, options: {includeIgnored: boolean}) => Promise<{truncated: boolean}>} walk
  * @property {(path: string, context: unknown) => boolean | Promise<boolean>} [isProtectedPath]
- * @property {(path: string, maxBytes: number, label: string) => Promise<{buffer: Buffer, info: import('node:fs').Stats}>} readBoundedFile
+ * @property {(path: string, maxBytes: number, label: string) => Promise<{buffer: Buffer, info: import('node:fs').Stats | import('node:fs').BigIntStats}>} readBoundedFile
  */
 
 /** @param {SearchWorkspaceTextOptions} options */
@@ -179,7 +179,7 @@ function finalizeSearchResult(result) {
  * @param {unknown} context
  * @param {(path: string, context: unknown) => string} displayPath
  * @param {(context: unknown) => void} throwIfCancelled
- * @param {(path: string, maxBytes: number, label: string) => Promise<{buffer: Buffer, info: import('node:fs').Stats}>} readBoundedFile
+ * @param {(path: string, maxBytes: number, label: string) => Promise<{buffer: Buffer, info: import('node:fs').Stats | import('node:fs').BigIntStats}>} readBoundedFile
  * @param {{caseSensitive: boolean, contextLines: number}} options
  */
 async function searchOneFile(full, query, matches, maximumMatches, context, displayPath, throwIfCancelled, readBoundedFile, options) {

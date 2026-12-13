@@ -95,7 +95,7 @@ export async function renameWithRetry(source, target, move = fsRename, options =
   throw lastError || new Error("atomic file replacement failed");
 }
 /** @typedef {{kind: string, source?: string, target: string, content?: string, originalHash?: string, mode?: number}} PatchOperation */
-/** @typedef {{expectedHash?: string, createOnly?: boolean, readText?: ReadText, remove?: RemovePath, link?: (source: string, target: string) => Promise<void>, rename?: (source: string, target: string) => Promise<void>, pathEntryIfExists?: (path: string) => Promise<import('node:fs').Stats | null>, restoreLink?: (source: string, target: string) => Promise<void>}} FileTransactionOptions */
+/** @typedef {{expectedHash?: string, createOnly?: boolean, readText?: ReadText, remove?: RemovePath, link?: (source: string, target: string) => Promise<void>, rename?: (source: string, target: string) => Promise<void>, pathEntryIfExists?: (path: string) => Promise<import('node:fs').Stats | null>, restoreLink?: (source: string, target: string) => Promise<void>, checkCancelled?: () => void}} FileTransactionOptions */
 
 /** @param {string} full @param {string} content @param {{mode: number} | null} [existing] @param {FileTransactionOptions} [options] */
 export async function atomicWriteText(full, content, existing = null, options = {}) {
@@ -165,20 +165,29 @@ export async function commitPatchTransaction(operations, options = {}) {
   const createTarget = options.link || link;
   const remove = options.remove || rm;
   const exists = options.pathEntryIfExists || pathEntryIfExists;
-  /** @type {{operation: PatchOperation, temp: string}[]} */
-  const staged = [];
+  /** @type {Map<PatchOperation, {temp: string}>} */
+  const staged = new Map();
+  const stagedPaths = () => Array.from(staged.values(), (item) => item.temp);
+  if (new Set(operations).size !== operations.length) throw new TypeError("duplicate patch operation");
+  for (const operation of operations) {
+    if (operation.kind === "delete" ? operation.content !== undefined : typeof operation.content !== "string") {
+      throw new TypeError("patch operation has inconsistent staging content");
+    }
+  }
   /** @type {{operation: PatchOperation, backup: string | null, targetCreated: boolean, backupIdentity?: unknown, targetIdentity?: unknown}[]} */
   const committed = [];
   try {
     for (const operation of operations) {
+      options.checkCancelled?.();
       if (operation.content === undefined) continue;
       await mkdir(dirname(operation.target), { recursive: true });
       const temp = join(dirname(operation.target), `.${basename(operation.target)}.mbm-patch-${process.pid}-${randomBytes(6).toString("hex")}.tmp`);
       await writeFlushedText(temp, operation.content, operation.mode ?? 0o600, remove);
-      staged.push({ operation, temp });
+      staged.set(operation, { temp });
     }
 
     for (const operation of operations) {
+      options.checkCancelled?.();
       if (operation.source) {
         const current = await readText(operation.source);
         if (sha256(current) !== operation.originalHash) throw new BridgeError("conflict", "patch source changed during apply", { details: { reason: "hash_mismatch" } });
@@ -189,6 +198,7 @@ export async function commitPatchTransaction(operations, options = {}) {
     }
 
     for (const operation of operations) {
+      options.checkCancelled?.();
       let backup = null;
       if (operation.source) {
         backup = join(dirname(operation.source), `.${basename(operation.source)}.mbm-backup-${process.pid}-${randomBytes(6).toString("hex")}`);
@@ -201,8 +211,10 @@ export async function commitPatchTransaction(operations, options = {}) {
       if (backup && sha256(await readText(backup)) !== operation.originalHash) {
         throw new BridgeError("conflict", "patch source changed during commit", { details: { reason: "hash_mismatch" } });
       }
-      const stage = staged.find((item) => item.operation === operation);
-      if (!stage) continue;
+      if (operation.content === undefined) continue;
+      options.checkCancelled?.();
+      const stage = staged.get(operation);
+      if (!stage) throw new Error("missing staged patch operation");
       try {
         await publishFileLinkWithIdentity(stage.temp, operation.target, createTarget, record);
       } catch (error) {
@@ -222,14 +234,14 @@ export async function commitPatchTransaction(operations, options = {}) {
         try { await restoreFileSnapshotNoReplace(item.backup, item.operation.source, options.restoreLink || link, remove, item.backupIdentity); } catch (failure) { rollbackFailures.push(failure); }
       }
     }
-    const stagingCleanupFailures = await removeArtifacts(staged.map((item) => item.temp), remove);
+    const stagingCleanupFailures = await removeArtifacts(stagedPaths(), remove);
     if (rollbackFailures.length) throw patchRecoveryIncompleteError(error, [...rollbackFailures, ...stagingCleanupFailures]);
     if (stagingCleanupFailures.length) throw incompleteMutationError("patch transaction failed and staging cleanup was incomplete", error, stagingCleanupFailures);
     throw error;
   }
 
   const cleanupFailures = await removeArtifacts([
-    ...staged.map((item) => item.temp),
+    ...stagedPaths(),
     ...committed.map((item) => item.backup).filter((value) => typeof value === "string"),
   ], remove);
   return {
@@ -237,104 +249,4 @@ export async function commitPatchTransaction(operations, options = {}) {
       ? [`Patch committed, but ${cleanupFailures.length} internal transaction artifact(s) could not be removed; inspect affected directories for .mbm-backup-* or .mbm-patch-* files.`]
       : [],
   };
-}
-export class BoundedOutput {
-  /** @param {unknown} maximumBytes @param {{headBytes?: number}} [options] */
-  constructor(maximumBytes, options = {}) {
-    const maximum = Number(maximumBytes);
-    if (!Number.isFinite(maximum) || maximum < 1) throw new Error("maximum output bytes must be positive");
-    this.maximum = Math.floor(maximum);
-    this.headLimit = Math.max(1, Math.min(this.maximum, Math.floor(Number(options.headBytes) || this.maximum / 3)));
-    this.tailLimit = Math.max(0, this.maximum - this.headLimit);
-    this.totalBytes = 0;
-    this.truncated = false;
-    this.fullBuffer = Buffer.alloc(this.maximum);
-    this.fullBytes = 0;
-    this.head = Buffer.alloc(0);
-    this.tailBuffer = Buffer.alloc(this.tailLimit);
-    this.tailWriteOffset = 0;
-    this.tailBytes = 0;
-  }
-
-  get full() {
-    return this.truncated ? null : Buffer.from(this.fullBuffer.subarray(0, this.fullBytes));
-  }
-
-  get tail() {
-    if (!this.tailLimit || !this.tailBytes) return Buffer.alloc(0);
-    const start = (this.tailWriteOffset - this.tailBytes + this.tailLimit) % this.tailLimit;
-    const end = start + this.tailBytes;
-    if (end <= this.tailLimit) return Buffer.from(this.tailBuffer.subarray(start, end));
-    return Buffer.concat([
-      this.tailBuffer.subarray(start),
-      this.tailBuffer.subarray(0, end - this.tailLimit),
-    ], this.tailBytes);
-  }
-
-  /** @param {unknown} chunk */
-  append(chunk) {
-    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk ?? ""));
-    if (!bytes.length) return;
-    this.totalBytes += bytes.length;
-
-    if (!this.truncated && this.fullBytes + bytes.length <= this.maximum) {
-      this.fullBuffer.set(bytes, this.fullBytes);
-      this.fullBytes += bytes.length;
-      return;
-    }
-
-    if (!this.truncated) {
-      const previous = this.fullBuffer.subarray(0, this.fullBytes);
-      const missing = Math.max(0, this.headLimit - previous.length);
-      this.head = Buffer.concat([previous.subarray(0, this.headLimit), bytes.subarray(0, missing)]);
-      this.truncated = true;
-      appendCircularTail(this, previous);
-    }
-    appendCircularTail(this, bytes);
-  }
-
-  get truncatedBytes() {
-    if (!this.truncated) return 0;
-    const head = decodeUtf8Boundary(this.head, "head");
-    const tail = decodeUtf8Boundary(this.tail, "tail");
-    return Math.max(0, this.totalBytes - head.bytes - tail.bytes);
-  }
-
-  text() {
-    if (!this.truncated) return this.fullBuffer.subarray(0, this.fullBytes).toString("utf8");
-    const head = decodeUtf8Boundary(this.head, "head");
-    const tail = decodeUtf8Boundary(this.tail, "tail");
-    const omitted = Math.max(0, this.totalBytes - head.bytes - tail.bytes);
-    const marker = `\n\n[truncated ${omitted} bytes; preserved beginning and end]\n\n`;
-    return `${head.text}${marker}${tail.text}`;
-  }
-
-}
-
-/** @param {{tailLimit: number, tailBuffer: Buffer, tailWriteOffset: number, tailBytes: number}} output @param {Buffer} bytes */
-function appendCircularTail(output, bytes) {
-  if (!output.tailLimit || !bytes.length) return;
-  if (bytes.length >= output.tailLimit) {
-    output.tailBuffer.set(bytes.subarray(bytes.length - output.tailLimit));
-    output.tailWriteOffset = 0;
-    output.tailBytes = output.tailLimit;
-    return;
-  }
-  const first = Math.min(bytes.length, output.tailLimit - output.tailWriteOffset);
-  output.tailBuffer.set(bytes.subarray(0, first), output.tailWriteOffset);
-  if (first < bytes.length) output.tailBuffer.set(bytes.subarray(first), 0);
-  output.tailWriteOffset = (output.tailWriteOffset + bytes.length) % output.tailLimit;
-  output.tailBytes = Math.min(output.tailLimit, output.tailBytes + bytes.length);
-}
-
-/** @param {Buffer} buffer @param {"head" | "tail"} side */
-function decodeUtf8Boundary(buffer, side) {
-  const decoder = new TextDecoder("utf-8", { fatal: true });
-  for (let trim = 0; trim <= Math.min(3, buffer.length); trim += 1) {
-    const slice = side === "head"
-      ? buffer.subarray(0, buffer.length - trim)
-      : buffer.subarray(trim);
-    try { return { text: decoder.decode(slice), bytes: slice.length }; } catch { /* try the next code-point boundary */ }
-  }
-  return { text: new TextDecoder("utf-8").decode(buffer), bytes: buffer.length };
 }

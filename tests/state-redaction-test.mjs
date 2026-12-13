@@ -1,3 +1,5 @@
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createDeviceIdentity } from "../src/local/state/device-identity.mjs";
@@ -44,6 +46,7 @@ export function runStateRedactionPrivacyTest() {
   assert(state.worker.deviceIdentity.privateJwk.d === activePrivateBefore && state.worker.deviceIdentity.publicJwk,
     "redactState mutated the persisted device identity instead of a projection copy");
 
+  checkHomeAliases();
   const home = os.homedir();
   if (home && (process.platform === "darwin" || process.platform === "win32")) {
     const upperHomePath = path.join(home.toUpperCase(), "workspace");
@@ -68,6 +71,35 @@ export function runStateRedactionPrivacyTest() {
     && emptySupport.worker.device_root_provider === null && emptySupport.worker.retired_device_root_count === 0
     && emptySupport.resource_count === 0,
   "support state projection did not preserve safe defaults for an incomplete state");
+}
+
+function checkHomeAliases() {
+  const temp = mkdtempSync(path.join(os.tmpdir(), "mbm-state-home-"));
+  try {
+    const profile = path.join(temp, "profile");
+    const target = path.join(profile, "fixture");
+    mkdirSync(target, { recursive: true });
+    const physical = realpathSync.native(target);
+    const alias = path.join(temp, "alias");
+    symlinkSync(physical, alias, process.platform === "win32" ? "junction" : "dir");
+    const raw = temp + path.sep + path.sep + "alias";
+    const outside = alias + "-sibling";
+    const cased = path.join(alias.toUpperCase(), "workspace");
+    const moduleUrl = new URL("../src/local/state/state-secrets.mjs", import.meta.url);
+    const result = spawnSync(process.execPath, ["--input-type=module", "--eval",
+      `import { redactState } from ${JSON.stringify(moduleUrl.href)};
+       process.stdout.write(JSON.stringify(redactState({ paths: process.argv.slice(1) }).paths));`,
+      raw, alias, physical, path.join(physical, "workspace"), outside, cased],
+    { encoding: "utf8", env: { ...process.env, HOME: raw, USERPROFILE: profile } });
+    assert(result.status === 0, "isolated state HOME probe failed");
+    const workspace = path.join("~", "workspace");
+    const insensitive = process.platform === "darwin" || process.platform === "win32";
+    const expected = ["~", "~", "~", workspace, outside, insensitive ? workspace : cased];
+    assert(result.stdout === JSON.stringify(expected),
+      "state HOME aliases lost specificity, separator boundaries, or platform case semantics");
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
 }
 
 function decorate(identity, suffix) {

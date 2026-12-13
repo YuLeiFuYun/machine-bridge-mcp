@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { clampInt } from "./browser-commands.mjs";
-import { browserPostDispatchTransportFailure, closeProtocolSocket, normalizeRuntimeBrowserRequest, parseBrowserSocketMessage, safeSocketSend, MAX_BROWSER_MESSAGE_BYTES, browserRequestResponseError, browserRequestTransportError, invalidBrowserResponseSettlement } from "./browser-extension-protocol.mjs";
+import { activationPhase, validSettlement, browserPostDispatchTransportFailure, closeProtocolSocket, normalizeRuntimeBrowserRequest, parseBrowserSocketMessage, safeSocketSend, MAX_BROWSER_MESSAGE_BYTES, browserRequestResponseError, browserRequestTransportError, invalidBrowserResponseSettlement } from "./browser-extension-protocol.mjs";
 
 export class BrowserBrokerRoutes {
   constructor({ maximum, getExtensionSocket, extensionConnected, extensionStatusInfo, extensionReloadRequired, extensionGeneration = () => 0 }) {
@@ -81,7 +81,7 @@ export class BrowserBrokerRoutes {
       this.sendExtension({ type: "cancel", id: routedId });
     }, timeoutMs);
     timeout.unref?.();
-    const route = { socket, id: message.id, timeout, method: message.method, dispatchAttempted: false };
+    const route = { socket, id: message.id, timeout, method: message.method, activation: message.method === "manage_tabs" && message.params?.action === "activate", dispatchAttempted: false };
     this.routes.set(routedId, route);
     const send = this.sendExtensionRequest({ ...message, id: routedId, timeout_ms: timeoutMs });
     route.dispatchAttempted = send.attempted;
@@ -114,9 +114,14 @@ export class BrowserBrokerRoutes {
       // The extension's structured settlement must survive the broker hop; without it the
       // client falls back to re-parsing the English message.
       const settlement = validSettlement(message.settlement);
+      const phase = route.activation && activationPhase(message.phase, settlement);
+      if (Object.hasOwn(message, "phase") && !phase) {
+        return safeSocketSend(route.socket, { type: "response", id: route.id, ok: false,
+          error: postDispatchRouteFailure(route, "browser extension response was malformed") });
+      }
       safeSocketSend(route.socket, {
-        type: "response", id: route.id, ok: false, error: message.error,
-        ...(settlement ? { settlement } : {}),
+        type: "response", id: route.id, ok: false, error: phase ? "browser activation failed" : message.error,
+        ...(settlement ? { settlement } : {}), ...(phase ? { phase } : {}),
       });
     } else {
       safeSocketSend(route.socket, {
@@ -185,11 +190,6 @@ function postDispatchRouteFailure(route, fallback) {
     : String(fallback || "browser transport failed");
 }
 
-const SETTLEMENT_VALUES = new Set(["not_started", "unknown", "applied", "unchanged"]);
-
-function validSettlement(value) {
-  return typeof value === "string" && SETTLEMENT_VALUES.has(value) ? value : "";
-}
 export class BrowserRequestRegistry {
   constructor({ maximum = 32 } = {}) {
     this.maximum = maximum;
@@ -215,7 +215,7 @@ export class BrowserRequestRegistry {
         }));
       }, timeoutMs);
       timeout.unref?.();
-      const pending = { resolve: resolvePromise, reject: rejectPromise, timeout, callId, method, dispatchAttempted: false };
+      const pending = { resolve: resolvePromise, reject: rejectPromise, timeout, callId, method, activation: method === "manage_tabs" && params?.action === "activate", dispatchAttempted: false };
       this.pending.set(id, pending);
       try {
         const message = JSON.stringify({ type: "request", id, method, params, timeout_ms: timeoutMs });

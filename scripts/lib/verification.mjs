@@ -90,7 +90,7 @@ export function sourceDependencyTreeInstallArguments(repositoryRoot) {
 
 // Tasks that cannot complete on a host without a readable process start time: durable job
 // recovery has to prove a recovered pid is still the same process.
-const PROCESS_IDENTITY_TASKS = new Set(["agent-workflows:test", "test:agent", "self-test"]);
+const PROCESS_IDENTITY_TASKS = new Set(["test:agent", "self-test"]);
 
 /**
  * Fail before the plan spends minutes on work the host cannot complete.
@@ -105,7 +105,7 @@ export function assertHostCapabilities(tasks, options = {}) {
   const env = options.env || process.env;
   const needed = list.filter((task) => {
     if (!PROCESS_IDENTITY_TASKS.has(task)) return false;
-    return task === "agent-workflows:test" || task === "test:agent"
+    return task === "test:agent"
       ? env.MBM_ALLOW_AGENT_WORKFLOW_SKIP !== "1"
       : true;
   });

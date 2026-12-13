@@ -42,7 +42,11 @@ import { resourceChangeSignal, resourceRetryDelayMs, resourceSleep, signalResour
 import { createResourceWaiter, pruneAndReadResourceWaiters, resourceWaiterDrainActive, resourceWaiterProtected, resourceWaiterQueueSnapshot, resourceWaiterRank, selectedResourceWaiter } from "../src/local/process/resource-waiters.mjs";
 import { resourceWaiterDiagnostics } from "../src/local/process/resource-waiters.mjs";
 
+import { assertAdmissionCompensation, measureAdmissionQueue } from "./fixtures/resource-admission-transaction.mjs";
+
 await runResourceTransactionLockRaceScenarios();
+for (const mode of ["changed", "throw", "both"]) await assertAdmissionCompensation(mode);
+assert.equal((await measureAdmissionQueue(8)).decisionCalls, 8, "an already denied requester re-evaluated the queue");
 
 const GIB = 1024 ** 3;
 let hostSampleReads = 0;

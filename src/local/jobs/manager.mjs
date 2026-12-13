@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { checkRetainedPlanVersion } from "./plan-compatibility.mjs";
 import { realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { assertStateMaintenanceAvailable } from "../state/state.mjs";
@@ -8,7 +9,7 @@ import { BridgeError } from "../core/errors.mjs";
 import { assertOwnedByContext, principalBinding } from "../core/authority.mjs";
 import { recordMatchesAuthorityRevocation } from "../../shared/authority-revocation.mjs";
 import { startDurableProcessJob, acceptedManagedJobProjection, assertKnownManagedJobStatus, assertManagedJobDirectoryIdentity, managedJobTransitionConflict, managedJobRecoveryAttempts, MAX_MANAGED_JOB_RECOVERY_ATTEMPTS } from "./redaction.mjs";
-import { clearTransientProcessRecoveryPending, transientProcessRecoveryStatusFields, relaunchDependencyWaitManagedJob, relaunchInterruptedManagedJob, pruneManagedJobs } from "./retention.mjs";
+import { recordManagerTerminal, runnerLaunchOptions, clearTransientProcessRecoveryPending, transientProcessRecoveryStatusFields, relaunchDependencyWaitManagedJob, relaunchInterruptedManagedJob, pruneManagedJobs } from "./retention.mjs";
 import { assertTransientProcessRecoveryAccountCapacity } from "./transient-recovery-capacity.mjs";
 import { managedJobActiveChildFile, managedJobActiveChildRecoveryState, resolveManagedJobDependencies, inspectManagedJobReplayIntent, managedJobIdempotencyDigest, managedJobRequestSha256, normalizeJobIdempotencyKey, omitJobIdempotencyKey } from "./execution.mjs";
 import { inspectResourceFile, normalizeResourceRegistry, validatePlan, validatePlanIntent } from "./plan.mjs";
@@ -18,7 +19,7 @@ import { reconcileManagedJobStatusHosted, pruneManagedJobsAtCapacity } from "./c
 import { listManagedJobs } from "./listing.mjs";
 import { launchRunner, runnerProcessIsCurrent, createManagedJobRunnerExitRecovery } from "./runner-lifecycle.mjs";
 import { MAX_JOBS, scrubTerminalJobArtifacts, assertTerminalJobEvidence } from "./capacity.mjs";
-import { ACTIVE_JOB_STATES, isTerminalManagedJobResult, isTerminalManagedJobStatus, persistManagedJobTerminal, terminalStatusFromResult } from "./terminal-base.mjs";
+import { ACTIVE_JOB_STATES, isTerminalManagedJobResult, isTerminalManagedJobStatus, terminalStatusFromResult } from "./terminal-base.mjs";
 
 export { inspectResourceFile, publicResourceRegistry, validateResourceName } from "./plan.mjs";
 
@@ -205,22 +206,13 @@ export class ManagedJobManager {
             dir, status: statusEvidence, context, requestSha256, preparePlan, intent, maxPlanBytes: MAX_PLAN_BYTES,
           });
           this.reconcileStatus(dir);
-          const existing = readRequiredJson(statusFile, 256 * 1024, "job status");
-          assertKnownManagedJobStatus(existing);
-          assertOwnedByContext(existing, context, "managed job");
-          assertManagedJobDirectoryIdentity(dir, existing);
+          const existing = readOwnedStatus(dir, context);
           if (ACTIVE_JOB_STATES.has(existing.status)) {
             replayPlan = readRequiredJson(join(dir, "plan.json"), MAX_PLAN_BYTES, "job plan");
             assertManagedJobPlanIntegrity(replayPlan, existing);
           }
           if (existing.status === "queued" && !runnerProcessIsCurrent(existing, dir)) {
-            try {
-              launchRunner(dir, false, "", runnerLaunchOptions(replayPlan.full_env === true, this.logger, this.runnerEnvironmentOverrides,
-                () => this.runnerExitRecovery.observe(dir), this.runnerSpawnProcess));
-            } catch (error) {
-              failRunnerLaunch(dir, existing, error);
-              throw error;
-            }
+            startManagerRunner(this, dir, existing, replayPlan);
           }
           return acceptedManagedJobProjection(existing, replayPlan, { idempotencyReplay: true });
         }
@@ -251,15 +243,7 @@ export class ManagedJobManager {
           ...principalBinding(context),
         };
         atomicWriteJson(statusFile, status, 256 * 1024);
-        if (launch) {
-          try {
-            launchRunner(dir, false, "", runnerLaunchOptions(plan.full_env === true, this.logger, this.runnerEnvironmentOverrides,
-              () => this.runnerExitRecovery.observe(dir), this.runnerSpawnProcess));
-          } catch (error) {
-            failRunnerLaunch(dir, status, error);
-            throw error;
-          }
-        }
+        if (launch) startManagerRunner(this, dir, status, plan);
         return launch
           ? acceptedManagedJobProjection(status, plan, { idempotencyReplay: false, idempotencyAccepted: idempotencyDigest !== null })
           : {
@@ -303,16 +287,10 @@ export class ManagedJobManager {
     this.assertMaintenanceAvailable();
     const dir = this.jobDir(args.job_id);
     if (options.skipReconcile !== true) this.reconcileStatus(dir);
-    const status = readRequiredJson(join(dir, "status.json"), 256 * 1024, "job status");
-    assertManagedJobDirectoryIdentity(dir, status);
-    assertKnownManagedJobStatus(status);
-    assertOwnedByContext(status, context, "managed job");
-    const result = status.result_persisted === false ? null : readJson(join(dir, "result.json"), 4 * 1024 * 1024);
+    const status = readOwnedStatus(dir, context);
+    const result = status.result_persisted === false ? null : readTerminalResult(dir, status);
     if (!result && status.result_persisted !== false && !ACTIVE_JOB_STATES.has(status.status) && status.status !== "staged") {
       throw new BridgeError("integrity_error", "managed job terminal result is missing");
-    }
-    if (result && !isTerminalManagedJobResult(result, status.job_id)) {
-      throw new BridgeError("integrity_error", "managed job result is invalid or belongs to another job");
     }
     if (result && !ACTIVE_JOB_STATES.has(status.status) && result.status !== status.status) {
       throw new BridgeError("integrity_error", "managed job status and result disagree");
@@ -333,7 +311,7 @@ export class ManagedJobManager {
     const dir = this.jobDir(args.job_id);
     await reconcileManagedJobStatusHosted(this, dir);
     const result = this.read(args, context, { skipReconcile: true });
-    if (isTerminalManagedJobStatus(String(result?.status || ""))) {
+    if (isTerminalManagedJobStatus(result?.status)) {
       try { clearTransientProcessRecoveryPending(dir); }
       catch (error) { this.logger.warn?.("managed job delivered-result recovery marker could not be downgraded", { error_class: resourceErrorClass(error) }); }
     }
@@ -344,10 +322,7 @@ export class ManagedJobManager {
     this.authorizeTool("read_job");
     this.assertMaintenanceAvailable();
     const dir = this.jobDir(args.job_id);
-    const status = readRequiredJson(join(dir, "status.json"), 256 * 1024, "job status");
-    assertManagedJobDirectoryIdentity(dir, status);
-    assertKnownManagedJobStatus(status);
-    assertOwnedByContext(status, context, "managed job");
+    const status = readOwnedStatus(dir, context);
     return publicStatus(status);
   }
 
@@ -468,29 +443,25 @@ export class ManagedJobManager {
       if (reconcileTerminalResult(dir, file, status)) return;
       const recoveryAttempts = managedJobRecoveryAttempts(status);
       if (recoveryAttempts >= MAX_MANAGED_JOB_RECOVERY_ATTEMPTS) {
+        checkRetainedPlanVersion(dir);
         const childState = managedJobActiveChildRecoveryState(managedJobActiveChildFile(dir));
         if (childState !== "ready") {
           if (childState === "current") this.runnerExitRecovery.observe(dir);
           return;
         }
-        markRecoveryExhausted(dir, file, status, recoveryAttempts);
+        markRecoveryExhausted(dir, status, recoveryAttempts);
         return;
       }
-      if (status.status === "queued" && status.current_phase === "dependency_wait") {
-        relaunchDependencyWaitManagedJob({
-          dir, statusFile: file, status,
-          logger: this.logger, runnerEnvironmentOverrides: this.runnerEnvironmentOverrides,
-          runnerSpawnProcess: this.runnerSpawnProcess,
-          onRunnerExit: () => this.runnerExitRecovery.observe(dir),
-        });
-        return;
-      }
-      const runnerPid = relaunchInterruptedManagedJob({
-        dir, statusFile: file, status, recoveryToken: recoveryLock.token,
+      const launch = {
+        dir, statusFile: file, status,
         logger: this.logger, runnerEnvironmentOverrides: this.runnerEnvironmentOverrides,
-        runnerSpawnProcess: this.runnerSpawnProcess,
-        onRunnerExit: () => this.runnerExitRecovery.observe(dir),
-      });
+        runnerSpawnProcess: this.runnerSpawnProcess, onRunnerExit: () => this.runnerExitRecovery.observe(dir),
+      };
+      if (status.status === "queued" && status.current_phase === "dependency_wait") {
+        relaunchDependencyWaitManagedJob(launch);
+        return;
+      }
+      const runnerPid = relaunchInterruptedManagedJob({ ...launch, recoveryToken: recoveryLock.token });
       recoveryLock.handoff(runnerPid);
       handedOff = true;
     } finally {
@@ -527,12 +498,26 @@ export class ManagedJobManager {
 
 }
 
-function reconcileTerminalResult(dir, statusFile, status) {
+function readOwnedStatus(dir, context) {
+  const status = readRequiredJson(join(dir, "status.json"), 256 * 1024, "job status");
+  assertManagedJobDirectoryIdentity(dir, status);
+  assertKnownManagedJobStatus(status);
+  assertOwnedByContext(status, context, "managed job");
+  return status;
+}
+
+function readTerminalResult(dir, status) {
   const result = readJson(join(dir, "result.json"), 4 * 1024 * 1024, "job result");
-  if (!result) return false;
-  if (!isTerminalManagedJobResult(result, status.job_id)) {
+  if (result && !isTerminalManagedJobResult(result, status.job_id, status)) {
     throw new BridgeError("integrity_error", "managed job result is invalid or belongs to another job");
   }
+  return result;
+}
+
+function reconcileTerminalResult(dir, statusFile, status) {
+  const result = readTerminalResult(dir, status);
+  if (!result) return false;
+  checkRetainedPlanVersion(dir, { terminal: true });
   const recovered = terminalStatusFromResult(status, result, {
     resultPersisted: true, updatedAt: new Date().toISOString(),
   });
@@ -548,34 +533,28 @@ function cancelManagedJob(manager, args = {}, context = {}) {
   if (!transition) throw managedJobTransitionConflict();
   try {
     manager.reconcileStatus(dir);
-    const status = readRequiredJson(join(dir, "status.json"), 256 * 1024, "job status");
-    assertManagedJobDirectoryIdentity(dir, status);
-    assertKnownManagedJobStatus(status);
-    assertOwnedByContext(status, context, "managed job");
+    const status = readOwnedStatus(dir, context);
     if (status.status === "staged") {
-      const now = new Date().toISOString();
-      status.cleanup_guarantee = "not-started";
-      const result = {
-        job_id: status.job_id, name: status.name, status: "cancelled_before_start",
-        steps: [], finally_steps: [], error_class: "cancelled", cleanup_error_class: null, finished_at: now,
-      };
-      const terminal = persistManagedJobTerminal({
-        statusFile: join(dir, "status.json"), resultFile: join(dir, "result.json"),
-        artifacts: [join(dir, "runtime"), join(dir, "plan.json"), join(dir, "runner.pid"), join(dir, "cancel")],
-        status, result, writeJson: atomicWriteJson,
-        removeFile: (file) => rmSync(file, { recursive: true, force: true }),
-        maxStatusBytes: 256 * 1024, maxResultBytes: 4 * 1024 * 1024, classifyPersistenceError: resourceErrorClass,
-      });
-      Object.assign(status, terminal.status);
-      if (!terminal.statusPersisted) throw new Error(`managed job staged cancellation status persistence failed: ${terminal.statusErrorClass}`);
-      return { ...publicStatus(status), cancellation_requested: true, cleanup_will_run: false, execution_started: false };
+      checkRetainedPlanVersion(dir);
+      const terminal = recordManagerTerminal(dir, { ...status, cleanup_guarantee: "not-started" }, "cancelled_before_start", "cancelled");
+      return { ...publicStatus(terminal), cancellation_requested: true, cancellation_outcome: "cancelled", cleanup_will_run: false, execution_started: false };
+    }
+    // read_job can already see a terminal result while the live runner still
+    // owns its status write. Observe that record; never compete with its writer.
+    if (ACTIVE_JOB_STATES.has(status.status)) {
+      const result = readTerminalResult(dir, status);
+      if (result) Object.assign(status, terminalStatusFromResult(status, result));
     }
     if (!ACTIVE_JOB_STATES.has(status.status)) {
-      return { ...publicStatus(status), cancellation_requested: false, already_finished: true };
+      return { ...publicStatus(status), cancellation_requested: false, cancellation_outcome: "already_finished", already_finished: true };
     }
+    if (status.status === "cleaning" || status.status === "interrupted") {
+      return { ...publicStatus(status), cancellation_requested: false, cancellation_outcome: "too_late" };
+    }
+    checkRetainedPlanVersion(dir);
     writeManagedJobCancellation(join(dir, "cancel"));
     return {
-      ...publicStatus(status), cancellation_requested: true,
+      ...publicStatus(status), cancellation_requested: true, cancellation_outcome: "requested",
       cancellation_delivery: "runner-poll", cleanup_will_run: true,
     };
   } finally {
@@ -653,40 +632,17 @@ export function loadManagedJobPlan(inputPath) {
   return value;
 }
 
-function failRunnerLaunch(dir, status, error) {
-  const now = new Date().toISOString();
-  const errorClass = resourceErrorClass(error);
-  const result = {
-    job_id: status.job_id, name: status.name, status: "runner_launch_failed", steps: [], finally_steps: [],
-    error_class: errorClass, cleanup_error_class: null, finished_at: now,
-  };
-  const terminal = persistManagedJobTerminal({
-    statusFile: join(dir, "status.json"), resultFile: join(dir, "result.json"),
-    artifacts: [join(dir, "runtime"), join(dir, "plan.json"), join(dir, "runner.pid"), join(dir, "cancel")],
-    status: { ...status, cleanup_guarantee: "not-started", error_class: errorClass }, result,
-    writeJson: atomicWriteJson, removeFile: (file) => rmSync(file, { recursive: true, force: true }),
-    maxStatusBytes: 256 * 1024, maxResultBytes: 4 * 1024 * 1024, classifyPersistenceError: resourceErrorClass,
-  });
-  if (!terminal.statusPersisted) throw new Error(`managed job launch-failure status persistence failed: ${terminal.statusErrorClass}`);
+function startManagerRunner(manager, dir, status, plan) {
+  try {
+    launchRunner(dir, false, "", runnerLaunchOptions(plan, manager.logger, manager.runnerEnvironmentOverrides,
+      () => manager.runnerExitRecovery.observe(dir), manager.runnerSpawnProcess));
+  } catch (error) {
+    recordManagerTerminal(dir, { ...status, cleanup_guarantee: "not-started" }, "runner_launch_failed", resourceErrorClass(error));
+    throw error;
+  }
 }
 
-function markRecoveryExhausted(dir, statusFile, status, recoveryAttempts) {
-  const now = new Date().toISOString();
+function markRecoveryExhausted(dir, status, recoveryAttempts) {
   cleanupIsolatedWorktreeDir(join(dir, "runtime", "worktree"), "", join(dir, "runtime"));
-  const result = {
-    job_id: status.job_id, name: status.name, status: "recovery_exhausted",
-    steps: [], finally_steps: [], error_class: "recovery_exhausted", cleanup_error_class: null,
-    recovery_attempts: recoveryAttempts, finished_at: now,
-  };
-  const terminal = persistManagedJobTerminal({
-    statusFile, resultFile: join(dir, "result.json"),
-    artifacts: [join(dir, "runtime"), join(dir, "plan.json"), join(dir, "runner.pid"), join(dir, "cancel")],
-    status, result, writeJson: atomicWriteJson, removeFile: (file) => rmSync(file, { recursive: true, force: true }),
-    maxStatusBytes: 256 * 1024, maxResultBytes: 4 * 1024 * 1024, classifyPersistenceError: resourceErrorClass,
-  });
-  if (!terminal.statusPersisted) throw new Error(`managed job recovery-exhausted status persistence failed: ${terminal.statusErrorClass}`);
-}
-
-function runnerLaunchOptions(fullEnv, logger, overrides = {}, onExit = undefined, spawnProcess = null) {
-  return { logger, fullEnv, env: { ...process.env, ...overrides }, onExit, ...(spawnProcess ? { spawnProcess } : {}) };
+  recordManagerTerminal(dir, status, "recovery_exhausted", "recovery_exhausted", { recovery_attempts: recoveryAttempts });
 }

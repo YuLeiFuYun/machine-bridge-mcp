@@ -262,7 +262,7 @@ const ROUTES = Object.freeze([
   ]),
   route("shell", "Direct shell", [
     "exec_command", "run_process",
-  ], "Use Bash or direct argv for efficient ad hoc composition, investigation, and ordinary CLI work when the effective authority exposes those tools. This is the general unsandboxed escape hatch inside that authority, not a way around it.", [
+  ], "Use the platform shell or direct argv for efficient ad hoc composition, investigation, and ordinary CLI work when the effective authority exposes those tools. This is the general unsandboxed escape hatch inside that authority, not a way around it.", [
     "bash", "shell", "terminal", "cli", "command", "script", "debug", "diagnose", "benchmark", "audit", "probe",
     "命令", "终端", "脚本", "排查", "调试", "基准", "审查", "测试", "构建",
   ]),
@@ -343,10 +343,13 @@ const ROUTE_FALLBACKS = Object.freeze({
 /** @param {string} task @param {ExecutionRoutingOptions} [options] */
 export function buildExecutionRouting(task, options = {}) {
   const text = String(task || "");
-  const availableNames = options.availableTools === null || options.availableTools === undefined
-    ? new Set(toolNamesForPolicy(options.policy || {}))
-    : new Set([...options.availableTools].map((tool) => String(tool || "")).filter(Boolean));
-  const toolScores = [...availableNames]
+  const policyNames = new Set(toolNamesForPolicy(options.policy || {}));
+  const inventory = options.availableTools == null ? null : new Set(options.availableTools);
+  const availableNames = inventory ? new Set([...policyNames].filter((name) => inventory.has(name))) : policyNames;
+  // Only a complete, authorized name skips fuzzy tool matching. Continue to
+  // evaluate route availability and supervisor intent for this request.
+  const exact = availableNames.has(text.trim()) ? text.trim() : null;
+  const toolScores = (exact ? [exact] : [...availableNames])
     .map((name) => toolDefinition(name))
     .filter((tool) => tool !== null)
     .map((tool) => ({
@@ -390,6 +393,7 @@ export function buildExecutionRouting(task, options = {}) {
         : "low";
 
   const recommendedTools = unique([
+    ...(exact ? [exact] : []),
     ...(continuation.task_supervisor ? ["start_job", "read_job"] : []), ...routes.slice(0, 3).flatMap((item) => rankedRouteTools(item, scoreByTool, 5)),
     ...(Array.isArray(options.seedTools) ? options.seedTools : []), ...toolScores.slice(0, MAX_RANKED_TOOLS).map((item) => item.tool),
   ]).filter((tool) => availableNames.has(tool)).slice(0, MAX_RECOMMENDED_TOOLS);
@@ -399,7 +403,9 @@ export function buildExecutionRouting(task, options = {}) {
     strategy: "set-level advisory routing; direct shell is an escape hatch only inside the effective authority",
     score_semantics: "deterministic relative ranking within this response; scores are not probabilities and are not comparable across versions",
     effective_tool_count: availableNames.size,
-    policy_effective_tool_count: toolNamesForPolicy(options.policy || {}).length,
+    policy_effective_tool_count: policyNames.size,
+    authority_source: inventory ? "policy_and_inventory" : "policy",
+    selection_basis: exact ? "exact_name" : "ranked",
     primary_route: primary ? publicRoute(primary, availableRouteIds) : null,
     routes: routes.map((routeValue) => publicRoute(routeValue, availableRouteIds)),
     ranked_tools: toolScores.slice(0, MAX_RANKED_TOOLS),

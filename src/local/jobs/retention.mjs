@@ -1,12 +1,12 @@
 import { join, basename } from "node:path";
+import { checkRetainedPlanVersion } from "./plan-compatibility.mjs";
 import { visibleToContext } from "../core/authority.mjs";
 import { publicStatus, assertManagedJobPlanIntegrity } from "./projection.mjs";
-import { acquireJobTransitionLock, atomicWriteJson, cleanupIsolatedWorktreeDir, inspectManagedJobDirectoryGeneration, MANAGED_JOB_ID, pruneRetiredManagedJobDirectories, readJson, readRequiredJson, removeManagedJobDirectoryIfCurrent, resourceErrorClass, safeReadDir } from "./directory.mjs";
-import { stagedPlanExpired, ACTIVE_JOB_STATES, isTerminalManagedJobStatus, JOB_RETENTION_MS, orderManagedJobTerminalEviction, terminalRetentionTime, transientProcessUndeliveredRecoveryProtected, persistManagedJobTerminal } from "./terminal-base.mjs";
+import { acquireJobTransitionLock, atomicWriteJson, inspectManagedJobDirectoryGeneration, MANAGED_JOB_ID, pruneRetiredManagedJobDirectories, readJson, readRequiredJson, removeManagedJobDirectoryIfCurrent, resourceErrorClass, safeReadDir } from "./directory.mjs";
+import { stagedPlanExpired, ACTIVE_JOB_STATES, isTerminalManagedJobStatus, JOB_RETENTION_MS, orderManagedJobTerminalEviction, terminalRetentionTime, transientProcessUndeliveredRecoveryProtected, commitManagedJobResult } from "./terminal-base.mjs";
 import { removePathSync } from "../core/exclusive-file.mjs";
 import { launchRunner, runnerProcessIsCurrent } from "./runner-lifecycle.mjs";
 import { appendManagedJobRecovery } from "./redaction.mjs";
-import { rmSync } from "node:fs";
 import { managedJobDependencyProtection } from "./execution.mjs";
 import { managedJobCapacitySnapshot, MAX_JOBS, scrubTerminalJobArtifacts } from "./capacity.mjs";
 
@@ -78,7 +78,7 @@ export function relaunchInterruptedManagedJob({
   dir, statusFile, status, recoveryToken, logger, runnerEnvironmentOverrides, runnerSpawnProcess, onRunnerExit,
 }) {
   const plan = readVerifiedPlan(dir, status);
-  clearRunnerRuntime(dir, { preserveWorktree: plan.isolated_worktree === true, workspace: plan.workspace || "" });
+  removePathSync(join(dir, "runner.pid"), { force: true });
   const recoveredAt = appendManagedJobRecovery(status, "runner_interrupted");
   status.status = "interrupted";
   status.updated_at = recoveredAt;
@@ -92,7 +92,7 @@ export function relaunchDependencyWaitManagedJob({
   dir, statusFile, status, logger, runnerEnvironmentOverrides, runnerSpawnProcess, onRunnerExit,
 }) {
   const plan = readVerifiedPlan(dir, status);
-  clearRunnerRuntime(dir, { preserveWorktree: false, workspace: plan.workspace || "" });
+  removePathSync(join(dir, "runner.pid"), { force: true });
   const recoveredAt = appendManagedJobRecovery(status, "dependency_wait_runner_interrupted");
   status.status = "queued";
   status.current_phase = "dependency_wait";
@@ -110,25 +110,7 @@ function readVerifiedPlan(dir, status) {
   return plan;
 }
 
-function clearRunnerRuntime(dir, { preserveWorktree = false, workspace = "" } = {}) {
-  const runtimeDir = join(dir, "runtime");
-  if (preserveWorktree) {
-    try {
-      for (const entry of safeReadDir(runtimeDir)) {
-        if (entry.name === "worktree") continue;
-        removePathSync(join(runtimeDir, entry.name), { recursive: true, force: true });
-      }
-    } catch (error) {
-      if (error?.code !== "ENOENT") throw error;
-    }
-  } else {
-    cleanupIsolatedWorktreeDir(join(runtimeDir, "worktree"), workspace, runtimeDir);
-    removePathSync(runtimeDir, { recursive: true, force: true });
-  }
-  removePathSync(join(dir, "runner.pid"), { force: true });
-}
-
-function runnerLaunchOptions(plan, logger, overrides, onExit, spawnProcess) {
+export function runnerLaunchOptions(plan, logger, overrides, onExit, spawnProcess) {
   return { logger, fullEnv: plan.full_env === true, env: { ...process.env, ...overrides }, onExit, ...(spawnProcess ? { spawnProcess } : {}) };
 }
 export const PLAN_RETAINING_STATES = new Set(["staged", ...ACTIVE_JOB_STATES]);
@@ -164,6 +146,8 @@ export function pruneManagedJobs({ jobRoot, logger = console, reserveSlots = 0, 
         continue;
       }
       if (!runnerAlive && Date.now() - mtime > 60_000) {
+        try { checkRetainedPlanVersion(dir); }
+        catch { logger.warn?.("managed job pruning retained unavailable plan", { error_class: "plan_unavailable" }); continue; }
         removeManagedJobDirectoryIfCurrent(dir, generation);
         continue;
       }
@@ -174,29 +158,14 @@ export function pruneManagedJobs({ jobRoot, logger = console, reserveSlots = 0, 
       continue;
     }
     if (status?.status === "staged" && stagedPlanExpired(status, mtime)) {
-      const transition = acquireJobTransitionLock(dir);
-      if (!transition) {
-        entries.push({ dir, status, mtime });
-        continue;
-      }
-      try {
-        try { status = readJson(join(dir, "status.json"), 256 * 1024, "job status"); }
-        catch (error) {
-          logger.warn?.("managed job pruning skipped unreadable staged state; retaining it for inspection", { error_class: resourceErrorClass(error) });
-          entries.push({ dir, status, mtime });
-          continue;
-        }
-        if (status?.status === "staged" && stagedPlanExpired(status, mtime)) status = expireStagedJob(dir, status);
-      } finally {
-        transition.release();
-      }
+      status = expireIfCurrent(dir, status, mtime, logger);
     }
     if (status && !PLAN_RETAINING_STATES.has(status.status) && !isTerminalManagedJobStatus(status.status)) {
       logger.warn?.("managed job pruning skipped invalid status; retaining it for inspection", { error_class: "integrity_error" }); entries.push({ dir, status, mtime }); continue;
     }
     if (status && isTerminalManagedJobStatus(status.status)) {
       try {
-        scrubTerminalJobArtifacts(dir, status);
+        if (!scrubTerminalJobArtifacts(dir, status).scrubbed) { entries.push({ dir, status: null, mtime }); continue; }
         generation = inspectManagedJobDirectoryGeneration(dir).identity;
       } catch (error) {
         logger.warn?.("managed job pruning retained inconsistent terminal state", { error_class: error?.code === "integrity_error" ? "integrity_error" : resourceErrorClass(error) });
@@ -230,19 +199,30 @@ export function pruneManagedJobs({ jobRoot, logger = console, reserveSlots = 0, 
   }
 }
 
-function expireStagedJob(dir, status) {
-  const finishedAt = new Date().toISOString();
+function expireIfCurrent(dir, previous, mtime, logger) {
+  const transition = acquireJobTransitionLock(dir);
+  if (!transition) return previous;
+  try {
+    let current;
+    try {
+      current = readJson(join(dir, "status.json"), 256 * 1024, "job status");
+      if (current?.job_id !== previous.job_id) return previous;
+      if (current.status !== "staged" || !stagedPlanExpired(current, mtime)) return current;
+      checkRetainedPlanVersion(dir);
+    } catch (error) {
+      logger.warn?.("managed job expiry retained unavailable state", { error_class: resourceErrorClass(error) });
+      return previous;
+    }
+    return recordManagerTerminal(dir, { ...current, cleanup_guarantee: "not-started" }, "expired_before_start", "expired");
+  } finally { transition.release(); }
+}
+
+export function recordManagerTerminal(dir, status, terminalStatus, errorClass, details = {}) {
   const result = {
-    job_id: status.job_id, name: status.name, status: "expired_before_start",
-    steps: [], finally_steps: [], error_class: "expired", cleanup_error_class: null, finished_at: finishedAt,
+    job_id: status.job_id, name: status.name, status: terminalStatus, steps: [], finally_steps: [],
+    error_class: errorClass, cleanup_error_class: null, ...details, finished_at: new Date().toISOString(),
   };
-  const terminal = persistManagedJobTerminal({
-    statusFile: join(dir, "status.json"), resultFile: join(dir, "result.json"),
-    artifacts: [join(dir, "runtime"), join(dir, "plan.json"), join(dir, "runner.pid"), join(dir, "cancel")],
-    status: { ...status, cleanup_guarantee: "not-started" }, result,
-    writeJson: atomicWriteJson, removeFile: (file) => rmSync(file, { recursive: true, force: true }),
-    maxStatusBytes: 256 * 1024, maxResultBytes: 4 * 1024 * 1024, classifyPersistenceError: resourceErrorClass,
-  });
-  if (!terminal.statusPersisted) throw new Error(`managed job staged expiry status persistence failed: ${terminal.statusErrorClass}`);
+  const terminal = commitManagedJobResult(dir, status, result, atomicWriteJson, resourceErrorClass);
+  if (!terminal.statusPersisted) throw new Error(`managed job terminal status persistence failed: ${terminal.statusErrorClass}`);
   return terminal.status;
 }

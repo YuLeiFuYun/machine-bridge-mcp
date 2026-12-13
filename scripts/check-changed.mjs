@@ -4,7 +4,7 @@ import { dirname, extname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseAst } from "./lib/verification.mjs";
 import { FAST_CHECK_TASKS, SERIAL_FAST_CHECK_TASKS } from "./check-plan.mjs";
-import { directNodeInvocation, runVerificationPlan } from "./check-runner.mjs";
+import { directNodeTestFiles, runVerificationPlan } from "./check-runner.mjs";
 
 const CODE = new Set([".js", ".mjs", ".cjs", ".ts", ".mts", ".cts"]);
 const BASE_CHECKS = ["privacy:check", "architecture:test", "lint", "typecheck", "syntax"];
@@ -64,8 +64,7 @@ export function selectAffectedChecks({ root, changedPaths, files, packageScripts
     for (const consumer of reverse.get(queue.shift()) || []) if (!impacted.has(consumer)) { impacted.add(consumer); queue.push(consumer); }
   }
   for (const task of FAST_CHECK_TASKS) {
-    const invocation = directNodeInvocation(task, packageScripts);
-    if (invocation?.args.some((argument) => impacted.has(argument))) selected.add(task);
+    if (directNodeTestFiles(task, packageScripts).some((file) => impacted.has(file))) selected.add(task);
   }
   if (changed.some((path) => path.startsWith("src/")) && selected.size === BASE_CHECKS.length) full("no_test_entrypoint_reached");
   if (changed.some((path) => /^(?:src|browser-extension|bin)\//.test(path))) {

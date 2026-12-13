@@ -1,5 +1,6 @@
 // @ts-check
 import { join } from "node:path";
+import { isSuccessfulJobStatus } from "../../shared/mcp-task-contract.mjs";
 import { createMonotonicDeadline } from "../core/timing.mjs";
 import { resolveManagedJobDirectory, readJson, readRequiredJson, resourceErrorClass } from "./directory.mjs";
 import { ACTIVE_JOB_STATES, isTerminalManagedJobResult, isTerminalManagedJobStatus, terminalStatusFromResult } from "./terminal-base.mjs";
@@ -203,7 +204,7 @@ function assertDependencyWitness(status, witness, jobId) {
 
 /** @param {DependencyStatus | null | undefined} status */
 export function managedJobDependencySucceeded(status) {
-  return status?.status === "succeeded" && status?.result_persisted !== false;
+  return isSuccessfulJobStatus(status);
 }
 
 /** @param {number} ms */

@@ -1,5 +1,18 @@
 # Changelog
 
+## 3.0.0-beta.227 - 2026-12-13
+
+- Await stdio child closure before removing installed-smoke directories, including on Windows after forced shutdown. Keep the smoke failure visible if cleanup also fails.
+- Make regular-file creation owner-only at open, independent of the process umask. Preserve existing descriptor, path identity and link checks.
+
+## 3.0.0-beta.226 - 2026-12-13
+
+- Separate business completion, cleanup, delivery and cancellation. Preserve per-step dispatch and cleanup evidence, reject unsupported retained plan versions, confirm prior child settlement before recovery cleanup, and check isolated worktree identity. Keep legacy V1 and terminal records readable.
+- Align native Tasks, cancellation, cache hints and bounded response streams across the Worker and stdio. Keep Gemini's stateless 2025 endpoint separate. Preserve safe receipts on stdio output pressure, bound first relay readiness, and honor explicit state roots and stderr log format.
+- Share patch work across files and hunks, correct numbered read windows, allocate output windows on demand, and propagate partial browser effects through the broker. Review multi-file changes as optimistic transactions, not cross-process compare-and-swap.
+- Refresh the generated tool catalog and SDK projections with offline service samples, durable job evidence and effective policy routing. Tighten deterministic Agent Eval, simplify operator help and consolidate release instructions.
+- Update both pinned dependency trees and Worker type seed. Bind consumer evidence to canonical package bytes, reuse same-run coverage producers and staged release artifacts, and clear the completed installation shutdown timer.
+
 ## 3.0.0-beta.225 - 2026-12-11
 
 - Fix CLI entrypoint `MAX_TOOL_RESULT_BYTES` import, restore lint/typecheck/architecture cleanliness, bound `job_id` schemas/regexes (`^job_[A-Za-z0-9_-]{24,128}$`) and `activate_tool_groups` `maxItems`, and enforce `Number.isSafeInteger`, JSON Schema `-0 === +0` equality, and `maximumIssues` early termination in shared argument validation.

@@ -32,6 +32,8 @@ const mockInvoker = async ({ name, args }) => {
   const outcome = await dispatchWorkerPromptOperation(req, mockInvoker, "http://localhost", dummyToken, new AbortController().signal);
   assert.equal(outcome.status, 200);
   assert(Array.isArray(outcome.message.result?.prompts));
+  assert.equal(outcome.message.result.ttlMs, 0);
+  assert.equal(outcome.message.result.cacheScope, "private");
   assert.equal(outcome.message.result.prompts.length, 3);
   assert(outcome.message.result.prompts.some((p) => p.name === "agent_instructions"));
   assert(outcome.message.result.prompts.some((p) => p.name === "code_review"));

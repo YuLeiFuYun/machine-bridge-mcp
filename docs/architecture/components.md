@@ -8,8 +8,8 @@ See [Architecture](../ARCHITECTURE.md) for trust boundaries, request lifecycle, 
 
 | Area | Files | Source location |
 |---|---:|---|
-| Local daemon domains | 155 | `src/local/` |
-| Cloudflare Worker domains | 57 | `src/worker/` |
+| Local daemon domains | 164 | `src/local/` |
+| Cloudflare Worker domains | 61 | `src/worker/` |
 | Shared contracts and protocol | 33 | `src/shared/` |
 | Packaged Chromium extension | 15 | `browser-extension/` |
 | CLI entrypoints | 1 | `bin/` |
@@ -30,7 +30,7 @@ See [Architecture](../ARCHITECTURE.md) for trust boundaries, request lifecycle, 
 | `src/shared/help-resources.mjs` | 67 | yes | 4 |
 | `src/shared/log-redaction.mjs` | 92 | yes | 2 |
 | `src/shared/mcp-protocol.mjs` | 392 | yes | 24 |
-| `src/shared/mcp-task-contract.mjs` | 83 | yes | 15 |
+| `src/shared/mcp-task-contract.mjs` | 141 | yes | 19 |
 | `src/shared/numbers.mjs` | 48 | yes | 4 |
 | `src/shared/path-containment.mjs` | 18 | yes | 2 |
 | `src/shared/policy-contract.json` | 77 | no | 0 |
@@ -43,10 +43,10 @@ See [Architecture](../ARCHITECTURE.md) for trust boundaries, request lifecycle, 
 | `src/shared/result-projection.json` | 4 | no | 0 |
 | `src/shared/result-projection.mjs` | 61 | yes | 3 |
 | `src/shared/sensitive-value-patterns.mjs` | 23 | yes | 1 |
-| `src/shared/server-metadata.json` | 16 | no | 0 |
+| `src/shared/server-metadata.json` | 17 | no | 0 |
 | `src/shared/tool-argument-validation.mjs` | 424 | yes | 4 |
 | `src/shared/tool-call-capacity.mjs` | 68 | yes | 4 |
-| `src/shared/tool-catalog.json` | 5321 | no | 0 |
+| `src/shared/tool-catalog.json` | 5764 | no | 0 |
 | `src/shared/tool-groups.mjs` | 169 | yes | 5 |
 | `src/shared/tool-security-contract.json` | 225 | no | 0 |
 | `src/shared/tool-security.mjs` | 30 | yes | 1 |
@@ -80,7 +80,7 @@ Loopback browser broker, pairing, extension protocol/operations, desktop AppKit/
 | `src/local/automation/browser-broker-routes.mjs` | 282 | no | 2 |
 | `src/local/automation/browser-broker.mjs` | 443 | no | 22 |
 | `src/local/automation/browser-commands.mjs` | 374 | no | 31 |
-| `src/local/automation/browser-extension-protocol.mjs` | 265 | yes | 17 |
+| `src/local/automation/browser-extension-protocol.mjs` | 305 | yes | 22 |
 | `src/local/automation/browser-observation.mjs` | 209 | no | 3 |
 | `src/local/automation/browser-operation-service.mjs` | 449 | no | 1 |
 | `src/local/automation/browser-pairing.mjs` | 188 | no | 6 |
@@ -105,32 +105,34 @@ Top-level CLI command dispatch, argument parsing, verify/pair admin actions, idl
 | Module | Lines | `@ts-check` | Exports |
 |---|---:|---:|---:|
 | `src/local/cli/cli-account.mjs` | 155 | no | 4 |
-| `src/local/cli/cli-activate.mjs` | 555 | no | 9 |
+| `src/local/cli/cli-activate.mjs` | 557 | no | 10 |
 | `src/local/cli/cli-admin.mjs` | 581 | no | 7 |
 | `src/local/cli/cli-idle-sleep.mjs` | 17 | yes | 1 |
-| `src/local/cli/cli.mjs` | 865 | no | 16 |
+| `src/local/cli/cli.mjs` | 878 | no | 17 |
 | `src/local/cli/state-inventory.mjs` | 170 | no | 4 |
-| `src/local/cli/stdio.mjs` | 714 | no | 2 |
+| `src/local/cli/stdio.mjs` | 473 | no | 3 |
 | `src/local/cli/workspace-profile-migration.mjs` | 606 | yes | 7 |
 
-### `src/local/core/` (13 files)
+### `src/local/core/` (15 files)
 
 Policy evaluation, operation risk/reversibility, errors, timing, exclusive files, filesystem identity, and logging primitives.
 
 | Module | Lines | `@ts-check` | Exports |
 |---|---:|---:|---:|
 | `src/local/core/authority.mjs` | 469 | yes | 16 |
-| `src/local/core/errors.mjs` | 301 | yes | 7 |
+| `src/local/core/errors.mjs` | 248 | yes | 5 |
 | `src/local/core/exclusive-file.mjs` | 585 | no | 19 |
 | `src/local/core/filesystem-identity.mjs` | 187 | yes | 10 |
 | `src/local/core/idle-sleep-assertions.mjs` | 374 | no | 10 |
-| `src/local/core/log.mjs` | 181 | no | 5 |
-| `src/local/core/operation-risk.mjs` | 551 | no | 10 |
-| `src/local/core/patch.mjs` | 324 | no | 2 |
-| `src/local/core/policy.mjs` | 304 | yes | 25 |
+| `src/local/core/log-home-paths.mjs` | 35 | yes | 1 |
+| `src/local/core/log.mjs` | 174 | no | 5 |
+| `src/local/core/operation-risk.mjs` | 553 | no | 10 |
+| `src/local/core/patch.mjs` | 360 | no | 4 |
+| `src/local/core/policy.mjs` | 309 | yes | 25 |
 | `src/local/core/runtime-node.mjs` | 144 | no | 4 |
-| `src/local/core/secure-file.mjs` | 184 | no | 11 |
+| `src/local/core/secure-file.mjs` | 182 | no | 11 |
 | `src/local/core/timing.mjs` | 47 | yes | 5 |
+| `src/local/core/tool-result.mjs` | 56 | yes | 2 |
 | `src/local/core/trusted-executable.mjs` | 86 | no | 4 |
 
 ### `src/local/deploy/` (15 files)
@@ -141,6 +143,7 @@ Hardened npm wrapper, Cloudflare project/Worker deployment, platform autostart s
 |---|---:|---:|---:|
 | `src/local/deploy/cf-network-integrity.mjs` | 125 | no | 7 |
 | `src/local/deploy/cf-project.mjs` | 167 | no | 6 |
+| `src/local/deploy/cloudflare-cli.mjs` | 73 | no | 4 |
 | `src/local/deploy/hardened-npm.mjs` | 528 | no | 16 |
 | `src/local/deploy/npm.mjs` | 92 | no | 3 |
 | `src/local/deploy/service-contracts.mjs` | 101 | yes | 4 |
@@ -150,7 +153,6 @@ Hardened npm wrapper, Cloudflare project/Worker deployment, platform autostart s
 | `src/local/deploy/service-runtime.mjs` | 152 | yes | 6 |
 | `src/local/deploy/service-support.mjs` | 343 | no | 15 |
 | `src/local/deploy/service.mjs` | 754 | no | 22 |
-| `src/local/deploy/shell.mjs` | 73 | no | 4 |
 | `src/local/deploy/windows-service-convergence.mjs` | 45 | yes | 4 |
 | `src/local/deploy/worker-deployment.mjs` | 317 | no | 5 |
 | `src/local/deploy/wrangler-toolchain.mjs` | 429 | no | 9 |
@@ -163,10 +165,10 @@ Canonical workspace path containment, file search, bounded reads/writes, transac
 |---|---:|---:|---:|
 | `src/local/files/project-metadata.mjs` | 68 | yes | 4 |
 | `src/local/files/project.mjs` | 194 | no | 6 |
-| `src/local/files/workspace-file-service.mjs` | 674 | no | 9 |
+| `src/local/files/workspace-file-service.mjs` | 693 | no | 9 |
 | `src/local/files/workspace-paths.mjs` | 103 | yes | 8 |
 | `src/local/files/workspace-search.mjs` | 272 | yes | 3 |
-| `src/local/files/workspace-transaction.mjs` | 340 | yes | 12 |
+| `src/local/files/workspace-transaction.mjs` | 252 | yes | 11 |
 
 ### `src/local/git/` (4 files)
 
@@ -179,41 +181,46 @@ Structured Git status/diff/log/show inspection, plumbing, and staged commits.
 | `src/local/git/git-safety.mjs` | 262 | no | 4 |
 | `src/local/git/git-service.mjs` | 205 | no | 2 |
 
-### `src/local/jobs/` (16 files)
+### `src/local/jobs/` (20 files)
 
 Detached managed-job plans, dependency waits, lock/directory persistence, resource/worktree isolation, runners, and retention.
 
 | Module | Lines | `@ts-check` | Exports |
 |---|---:|---:|---:|
 | `src/local/jobs/capacity-maintenance.mjs` | 39 | yes | 2 |
-| `src/local/jobs/capacity.mjs` | 160 | yes | 9 |
-| `src/local/jobs/dependencies.mjs` | 212 | yes | 11 |
+| `src/local/jobs/capacity.mjs` | 157 | yes | 9 |
+| `src/local/jobs/dependencies.mjs` | 213 | yes | 11 |
 | `src/local/jobs/directory.mjs` | 480 | no | 26 |
 | `src/local/jobs/execution.mjs` | 303 | no | 13 |
 | `src/local/jobs/listing.mjs` | 90 | yes | 4 |
-| `src/local/jobs/manager.mjs` | 692 | no | 7 |
-| `src/local/jobs/plan.mjs` | 330 | no | 7 |
-| `src/local/jobs/projection.mjs` | 281 | yes | 13 |
+| `src/local/jobs/manager.mjs` | 648 | no | 7 |
+| `src/local/jobs/plan-compatibility.mjs` | 37 | no | 3 |
+| `src/local/jobs/plan.mjs` | 331 | no | 7 |
+| `src/local/jobs/projection.mjs` | 284 | yes | 13 |
 | `src/local/jobs/redaction.mjs` | 309 | no | 13 |
-| `src/local/jobs/retention.mjs` | 248 | no | 7 |
+| `src/local/jobs/retention.mjs` | 228 | no | 9 |
 | `src/local/jobs/runner-claim.mjs` | 147 | no | 7 |
+| `src/local/jobs/runner-inputs.mjs` | 123 | no | 2 |
 | `src/local/jobs/runner-lifecycle.mjs` | 148 | no | 5 |
-| `src/local/jobs/runner.mjs` | 808 | no | 0 |
-| `src/local/jobs/terminal-base.mjs` | 209 | no | 19 |
+| `src/local/jobs/runner-worktree.mjs` | 94 | no | 4 |
+| `src/local/jobs/runner.mjs` | 586 | no | 0 |
+| `src/local/jobs/step-outcome.mjs` | 89 | no | 6 |
+| `src/local/jobs/terminal-base.mjs` | 229 | no | 21 |
 | `src/local/jobs/transient-recovery-capacity.mjs` | 143 | no | 3 |
 
-### `src/local/process/` (25 files)
+### `src/local/process/` (26 files)
 
 Argv execution contracts, settlement classification, tree signals/supervision, interactive sessions, and resource admission.
 
 | Module | Lines | `@ts-check` | Exports |
 |---|---:|---:|---:|
+| `src/local/process/bounded-output.mjs` | 115 | yes | 2 |
 | `src/local/process/execution-limits.mjs` | 62 | yes | 13 |
 | `src/local/process/execution.mjs` | 384 | no | 10 |
 | `src/local/process/identity.mjs` | 345 | no | 18 |
 | `src/local/process/process-sessions.mjs` | 323 | no | 1 |
 | `src/local/process/resource-admission-policy.mjs` | 220 | no | 10 |
-| `src/local/process/resource-admission.mjs` | 486 | no | 5 |
+| `src/local/process/resource-admission.mjs` | 509 | no | 5 |
 | `src/local/process/resource-build-concurrency.mjs` | 278 | no | 10 |
 | `src/local/process/resource-command-profile.mjs` | 477 | no | 30 |
 | `src/local/process/resource-host-window.mjs` | 33 | yes | 2 |
@@ -224,10 +231,10 @@ Argv execution contracts, settlement classification, tree signals/supervision, i
 | `src/local/process/resource-metrics.mjs` | 141 | yes | 9 |
 | `src/local/process/resource-process-admission.mjs` | 60 | no | 4 |
 | `src/local/process/resource-release-control.mjs` | 108 | no | 4 |
-| `src/local/process/resource-waiters.mjs` | 461 | no | 19 |
+| `src/local/process/resource-waiters.mjs` | 463 | no | 19 |
 | `src/local/process/resource-xcode.mjs` | 39 | yes | 2 |
 | `src/local/process/session-helpers.mjs` | 223 | no | 9 |
-| `src/local/process/settlement.mjs` | 492 | yes | 21 |
+| `src/local/process/settlement.mjs` | 496 | yes | 21 |
 | `src/local/process/shell-exec.mjs` | 164 | no | 4 |
 | `src/local/process/tracker.mjs` | 194 | no | 1 |
 | `src/local/process/tree-facade.mjs` | 16 | yes | 9 |
@@ -241,8 +248,8 @@ LocalRuntime orchestrator, tool-executor pipeline, loop/taint detection, observa
 | Module | Lines | `@ts-check` | Exports |
 |---|---:|---:|---:|
 | `src/local/runtime/call-helpers.mjs` | 361 | no | 24 |
-| `src/local/runtime/call-registry.mjs` | 518 | yes | 7 |
-| `src/local/runtime/full-access-probe.mjs` | 239 | no | 1 |
+| `src/local/runtime/call-registry.mjs` | 524 | yes | 7 |
+| `src/local/runtime/full-access-probe.mjs` | 240 | no | 1 |
 | `src/local/runtime/observability.mjs` | 267 | yes | 17 |
 | `src/local/runtime/resource-operations.mjs` | 80 | no | 1 |
 | `src/local/runtime/runtime-activation.mjs` | 686 | no | 2 |
@@ -275,14 +282,14 @@ Workspace state persistence, multi-account access control, device-root identity,
 | `src/local/state/worker-identity-contract.mjs` | 19 | yes | 3 |
 | `src/local/state/worker-secret-file.mjs` | 163 | no | 2 |
 
-### `src/local/transport/` (11 files)
+### `src/local/transport/` (13 files)
 
 WebSocket relay connection lifecycle, liveness/heartbeat monitoring, HTTP fallback, call recovery, proxy selection, and stdio transport.
 
 | Module | Lines | `@ts-check` | Exports |
 |---|---:|---:|---:|
 | `src/local/transport/daemon-http-relay-protocol.mjs` | 200 | no | 6 |
-| `src/local/transport/daemon-http-relay.mjs` | 403 | no | 1 |
+| `src/local/transport/daemon-http-relay.mjs` | 420 | no | 1 |
 | `src/local/transport/daemon-process.mjs` | 322 | no | 4 |
 | `src/local/transport/network-proxy.mjs` | 573 | no | 18 |
 | `src/local/transport/relay-classification.mjs` | 347 | no | 28 |
@@ -290,8 +297,10 @@ WebSocket relay connection lifecycle, liveness/heartbeat monitoring, HTTP fallba
 | `src/local/transport/relay-diagnostics.mjs` | 265 | no | 10 |
 | `src/local/transport/relay-heartbeat.mjs` | 583 | no | 10 |
 | `src/local/transport/relay-recovery.mjs` | 553 | yes | 15 |
-| `src/local/transport/resilient-relay.mjs` | 343 | no | 1 |
-| `src/local/transport/stdio-task-projection.mjs` | 114 | yes | 5 |
+| `src/local/transport/resilient-relay.mjs` | 400 | no | 1 |
+| `src/local/transport/stdio-output.mjs` | 195 | no | 1 |
+| `src/local/transport/stdio-task-projection.mjs` | 38 | yes | 2 |
+| `src/local/transport/system-network-route.mjs` | 77 | yes | 3 |
 
 ## Cloudflare Worker domains (`src/worker/`)
 
@@ -301,7 +310,7 @@ Worker Durable Object entrypoint and bindings.
 
 | Module | Lines | Exports |
 |---|---:|---:|
-| `src/worker/index.ts` | 614 | 1 |
+| `src/worker/index.ts` | 514 | 1 |
 
 ### `src/worker/core/` (6 files)
 
@@ -336,30 +345,33 @@ Connected daemon registry, pending-call lifecycle, channel readiness probing, re
 | `src/worker/daemon/sockets.ts` | 142 | 2 |
 | `src/worker/daemon/websocket-controller.ts` | 355 | 1 |
 
-### `src/worker/mcp/` (18 files)
+### `src/worker/mcp/` (21 files)
 
 MCP HTTP contract, JSON-RPC framing, tool catalog projection, SSE response proxy, and Jobs UI Monitor integration.
 
 | Module | Lines | Exports |
 |---|---:|---:|
 | `src/worker/mcp/access.ts` | 59 | 2 |
-| `src/worker/mcp/controller.ts` | 315 | 3 |
-| `src/worker/mcp/http-contract.ts` | 328 | 11 |
+| `src/worker/mcp/controller.ts` | 339 | 3 |
+| `src/worker/mcp/http-contract.ts` | 334 | 11 |
+| `src/worker/mcp/http-request.ts` | 75 | 1 |
 | `src/worker/mcp/job-monitor-store.ts` | 172 | 3 |
-| `src/worker/mcp/job-monitor.ts` | 336 | 32 |
-| `src/worker/mcp/jsonrpc.ts` | 79 | 9 |
+| `src/worker/mcp/job-monitor.ts` | 333 | 32 |
+| `src/worker/mcp/jsonrpc.ts` | 83 | 10 |
 | `src/worker/mcp/managed-job-contract.ts` | 68 | 5 |
-| `src/worker/mcp/prompts.ts` | 40 | 2 |
-| `src/worker/mcp/request-cancellation.ts` | 113 | 2 |
-| `src/worker/mcp/response-proxy.ts` | 229 | 12 |
-| `src/worker/mcp/response-stream.ts` | 124 | 3 |
+| `src/worker/mcp/prompts.ts` | 43 | 2 |
+| `src/worker/mcp/request-cancellation.ts` | 117 | 2 |
+| `src/worker/mcp/response-proxy.ts` | 219 | 12 |
+| `src/worker/mcp/response-stream.ts` | 127 | 3 |
+| `src/worker/mcp/sse-frames.ts` | 93 | 5 |
 | `src/worker/mcp/stale-schema.ts` | 128 | 1 |
-| `src/worker/mcp/subscriptions.ts` | 242 | 8 |
-| `src/worker/mcp/task-store.ts` | 340 | 6 |
-| `src/worker/mcp/tasks.ts` | 194 | 12 |
-| `src/worker/mcp/tool-authority.ts` | 35 | 2 |
-| `src/worker/mcp/tool-call-dispatch.ts` | 114 | 4 |
-| `src/worker/mcp/tool-catalog.ts` | 246 | 11 |
+| `src/worker/mcp/subscriptions.ts` | 244 | 8 |
+| `src/worker/mcp/task-projection.ts` | 98 | 1 |
+| `src/worker/mcp/task-store.ts` | 349 | 6 |
+| `src/worker/mcp/tasks.ts` | 187 | 11 |
+| `src/worker/mcp/tool-authority.ts` | 60 | 3 |
+| `src/worker/mcp/tool-call-dispatch.ts` | 119 | 4 |
+| `src/worker/mcp/tool-catalog.ts` | 300 | 11 |
 
 ### `src/worker/oauth/` (15 files)
 
@@ -383,13 +395,14 @@ OAuth 2.1/PKCE controller, client registration, DPoP proof verification, sharded
 | `src/worker/oauth/store-validation.ts` | 133 | 1 |
 | `src/worker/oauth/token-issuance.ts` | 301 | 16 |
 
-### `src/worker/room/` (4 files)
+### `src/worker/room/` (5 files)
 
 BridgeRoom Durable Object fetch/alarm routing, hosted managed-job orchestration, and server_info projections.
 
 | Module | Lines | Exports |
 |---|---:|---:|
 | `src/worker/room/entry.ts` | 320 | 20 |
+| `src/worker/room/hosted-tool.ts` | 70 | 1 |
 | `src/worker/room/managed-job-hosted.ts` | 140 | 3 |
 | `src/worker/room/runtime-alarm.ts` | 176 | 4 |
 | `src/worker/room/server-info.ts` | 350 | 12 |
@@ -403,8 +416,8 @@ BridgeRoom Durable Object fetch/alarm routing, hosted managed-job orchestration,
 | `browser-extension/browser-computer-actions.js` | 462 | 0 |
 | `browser-extension/browser-computer-observation.js` | 432 | 0 |
 | `browser-extension/browser-error-boundary.js` | 116 | 0 |
-| `browser-extension/browser-operation-contract.js` | 100 | 0 |
-| `browser-extension/browser-operations.js` | 990 | 0 |
+| `browser-extension/browser-operation-contract.js` | 109 | 0 |
+| `browser-extension/browser-operations.js` | 995 | 0 |
 | `browser-extension/devtools-input.js` | 312 | 0 |
 | `browser-extension/devtools-observation.js` | 686 | 0 |
 | `browser-extension/devtools-session.js` | 63 | 0 |

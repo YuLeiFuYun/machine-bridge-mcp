@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // Source size is a ratchet, not a style rule. The project already budgets
@@ -12,6 +12,25 @@ const budget = JSON.parse(readFileSync(join(root, "tests", "architecture", "sour
 const files = ["src", "browser-extension"].flatMap((directory) => walk(join(root, directory)));
 const measurements = files.map((file) => ({ file, bytes: normalizedSourceSize(file) }));
 const totalBytes = measurements.reduce((sum, entry) => sum + entry.bytes, 0);
+// Show which responsibilities grew even when an unrelated deletion masks
+// the change in the total. New domains require explicit review.
+function assertReviewedDomain(domain) {
+  assert.ok(Object.hasOwn(budget.reviewedDomainBytes, domain), "unreviewed source domain: " + domain);
+}
+
+assert.throws(() => assertReviewedDomain("local/unreviewed-example"), /unreviewed source domain/);
+const byDomain = new Map();
+for (const { file, bytes } of measurements) {
+  const [base, section, area] = relative(root, file).split(sep);
+  const domain = base !== "src" ? base : section === "local" ? "local/" + area : section;
+  assertReviewedDomain(domain);
+  byDomain.set(domain, (byDomain.get(domain) ?? 0) + bytes);
+}
+const growth = Object.entries(budget.reviewedDomainBytes)
+  .map(([name, baseline]) => [name, (byDomain.get(name) ?? 0) - baseline])
+  .filter(([, delta]) => delta !== 0)
+  .map(([name, delta]) => name + ":" + (delta > 0 ? "+" : "") + delta);
+if (growth.length) console.log("reviewed source changes in bytes: " + growth.join(", "));
 const microFiles = measurements.filter((entry) => entry.bytes < 1536).length;
 const largest = measurements.reduce((current, entry) => (entry.bytes > current.bytes ? entry : current), { file: "", bytes: 0 });
 

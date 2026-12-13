@@ -1,3 +1,5 @@
+import { CODE_MODE_SDK_RESOURCE_URI } from "../../shared/help-resources.mjs";
+import { validateMcpTaskSubscription } from "../../shared/mcp-task-contract.mjs";
 import type { AuthorizedToken } from "../oauth/authority.ts";
 import type { AuthorityRevocation } from "../../shared/authority-revocation.mjs";
 import { acceptsEventStream } from "./http-contract.ts";
@@ -6,7 +8,7 @@ import { McpRequestCancellationRegistry } from "./request-cancellation.ts";
 import { closedSubscriptionResponse, McpSubscriptionRegistry } from "./subscriptions.ts";
 import { GEMINI_MCP_PATH, NATIVE_MCP_PATH, type McpResourcePath, json } from "../core/http.ts";
 import { cacheableResult, discoverResult, emptySubscriptionAcknowledgement, McpProtocolError, subscriptionAcknowledgement, subscriptionCompleteResult, toolsListChangedNotification, validateSubscriptionRequest } from "../../shared/mcp-protocol.mjs";
-import { asObject, rpcError, rpcResult, type JsonRpcRequest } from "./jsonrpc.ts";
+import { asObject, isMcpRequestId, rpcError, rpcResult, type JsonRpcRequest } from "./jsonrpc.ts";
 import { dispatchManagedJobMonitorResource } from "./job-monitor.ts";
 import { dispatchWorkerTaskOperation, type TaskCredentialResolver } from "./tasks.ts";
 import type { McpTaskStore } from "./task-store.ts";
@@ -28,7 +30,8 @@ type McpConfig = Readonly<{
   toolListTtlMs: number;
   taskStore?: McpTaskStore;
   resolveTaskCredentials?: TaskCredentialResolver;
-  tools: (authorized: AuthorizedToken, includeJobMonitor?: boolean) => Array<Record<string, unknown>>;
+  tools: (authorized: AuthorizedToken, includeJobMonitor?: boolean) => ReadonlyArray<Record<string, unknown>>;
+  hasTool?: (authorized: AuthorizedToken, name: string, includeJobMonitor?: boolean) => boolean;
   recordError: (code: string) => void;
   cancelClientRequest: (requestKey?: string) => Promise<void>;
   callTool: (input: {
@@ -50,11 +53,14 @@ type McpDispatchResult = Readonly<{
   status: number;
 }>;
 
+type ActiveRequest = { controller: AbortController; requestKey?: string; ambiguous: boolean };
+
 export class McpController {
   private readonly config: McpConfig;
   private readonly subscriptions = new McpSubscriptionRegistry();
   private readonly requestCancellations: McpRequestCancellationRegistry;
-  private readonly activeRequests = new Map<string, { controller: AbortController; requestKey?: string }>();
+  private readonly activeRequests = new Map<string, Set<ActiveRequest>>();
+  private readonly activeHttp = new WeakSet<Request>();
   constructor(config: McpConfig) {
     this.config = config;
     this.requestCancellations = new McpRequestCancellationRegistry({ onFailClosed: () => config.recordError("mcp_request_cancellation_fail_closed") });
@@ -90,15 +96,16 @@ export class McpController {
     const { request, body } = input;
     const mcpPath = input.mcpPath ?? NATIVE_MCP_PATH;
     if (body.id === undefined) {
-      if (typeof body.method !== "string" || !body.method.startsWith("notifications/")) {
+      if (mcpPath !== GEMINI_MCP_PATH && (typeof body.method !== "string" || !body.method.startsWith("notifications/"))) {
         return json(rpcError(null, -32600, "MCP requests require a non-null request id"), 400);
       }
       if (body.method === "notifications/cancelled") {
-        await this.handleCancelledNotification(input.authorized, body.params);
+        await this.handleCancelledNotification(input.authorized, body.params, mcpPath);
       }
       return new Response(null, { status: 202 });
     }
-    if (body.id === null) return json(rpcError(null, -32600, "MCP requests require a non-null request id"), 400);
+    if (!isMcpRequestId(body.id)) return json(rpcError(null, -32600, "MCP requires a string or integer request id"), 400);
+    if (this.activeHttp.has(request)) return json(rpcError(body.id, -32600, "Duplicate active HTTP request"), 400);
     const protocolMode = input.protocolMode ?? inferProtocolMode(request, body, mcpPath);
     if (protocolMode === "2025-11-25") {
       return this.handleStateless2025Request({ request, body, base: input.base, authorized: input.authorized, mcpPath });
@@ -110,12 +117,16 @@ export class McpController {
     if (input.proxyMode === "direct" && !requestKey) {
       return json(rpcError(body.id, -32600, "Invalid response stream identity"), 400);
     }
+    if (requestKey && (this.requestCancellations.owns(requestKey) || this.subscriptions.owns(requestKey))) {
+      return json(rpcError(body.id, -32600, "Duplicate active response stream"), 400);
+    }
     if (body.method === "subscriptions/listen") {
       if (!acceptsEventStream(request)) {
         return json(rpcError(body.id, -32602, "subscriptions/listen requires text/event-stream support"), 406);
       }
       try {
         const filter = validateSubscriptionRequest(body);
+        validateMcpTaskSubscription(body);
         const toolsListChanged = filter.toolsListChanged === true
           && (this.config.capabilities.tools as { listChanged?: unknown } | undefined)?.listChanged === true;
         if (toolsListChanged) {
@@ -123,6 +134,7 @@ export class McpController {
             authority: { accountId: input.authorized.accountId, accountVersion: input.authorized.accountVersion,
               clientId: input.authorized.clientId, familyId: input.authorized.familyId },
             requestKey, requestSignal: request.signal,
+            requestId: body.id, serverInfo: this.config.serverInfo,
             acknowledged: subscriptionAcknowledgement(body.id, { toolsListChanged: true }),
             initialMessages: [toolsListChangedNotification(body.id)],
           });
@@ -138,25 +150,23 @@ export class McpController {
     if (body.method === "tools/call" && acceptsEventStream(request)) {
       return this.streamedToolResponse({ ...input, requestKey, mcpPath });
     }
-    return this.trackActiveRequest(input.authorized, body.id, request.signal, requestKey, async (signal) => {
+    return this.trackActiveRequest(request, input.authorized, body.id, mcpPath, request.signal, requestKey, async (signal) => {
       const outcome = await this.dispatch(input.body, input.base, input.authorized, signal, requestKey, input.progressToken, mcpPath);
       return json(outcome.message, outcome.status);
     });
   }
 
-  private async handleCancelledNotification(authorized: AuthorizedToken, rawParams: unknown): Promise<void> {
-    const params = asObject(rawParams);
-    const requestId = params.requestId;
-    if (typeof requestId === "string" || typeof requestId === "number") {
-      const scopeKey = activeRequestScopeKey(authorized, requestId);
-      const active = this.activeRequests.get(scopeKey);
-      if (active) {
-        active.controller.abort("cancelled_by_notification");
-        if (active.requestKey) {
-          this.requestCancellations.cancel(active.requestKey);
-          await this.config.cancelClientRequest(active.requestKey);
-        }
-      }
+  private async handleCancelledNotification(authorized: AuthorizedToken, rawParams: unknown, path: McpResourcePath): Promise<void> {
+    const { requestId, reason } = asObject(rawParams);
+    if (!isMcpRequestId(requestId) || (reason !== undefined && typeof reason !== "string")) return;
+    const owners = this.activeRequests.get(activeRequestScopeKey(authorized, path, requestId));
+    if (!owners || owners.size !== 1) return;
+    const active = owners.values().next().value;
+    if (!active || active.ambiguous || active.controller.signal.aborted) return;
+    active.controller.abort("cancelled_by_notification");
+    if (active.requestKey) {
+      this.requestCancellations.cancel(active.requestKey);
+      await this.config.cancelClientRequest(active.requestKey);
     }
   }
 
@@ -190,11 +200,11 @@ export class McpController {
         return json(rpcResult(body.id, { tools: this.config.tools(authorized, false) }));
       case "tools/call": {
         const call = { ...body, params: { name: params.name, arguments: params.arguments } };
-        return this.trackActiveRequest(authorized, body.id!, request.signal, undefined, async (signal) => {
+        return this.trackActiveRequest(request, authorized, body.id!, mcpPath, request.signal, undefined, async (signal) => {
           const outcome = await dispatchWorkerToolCall(call, base, authorized, signal, undefined, undefined, {
             serverInfo: this.config.serverInfo,
             tools: (currentAuthorized) => this.config.tools(currentAuthorized, false),
-            includeJobMonitor: false,
+            includeJobMonitor: false, hasTool: this.config.hasTool,
             recordError: this.config.recordError,
             callTool: (toolInput) => this.config.callTool({ ...toolInput, mcpPath, includeJobMonitor: false }),
           });
@@ -209,21 +219,30 @@ export class McpController {
   }
 
   private async trackActiveRequest<T>(
+    request: Request,
     authorized: AuthorizedToken,
     id: string | number,
+    path: McpResourcePath,
     outerSignal: AbortSignal,
     requestKey: string | undefined,
     runner: (signal: AbortSignal) => Promise<T>,
   ): Promise<T> {
-    const scopeKey = activeRequestScopeKey(authorized, id);
-    const controller = new AbortController();
-    const existed = this.activeRequests.has(scopeKey);
-    if (!existed) this.activeRequests.set(scopeKey, { controller, requestKey });
-    const signal = AbortSignal.any([outerSignal, controller.signal]);
+    const scopeKey = activeRequestScopeKey(authorized, path, id);
+    const owners = this.activeRequests.get(scopeKey) ?? new Set<ActiveRequest>();
+    // Independent HTTP clients can share an OAuth credential and an id. Their
+    // stream keys remain authoritative. An id-only notification can no longer
+    // identify a unique owner, even after one of the colliding calls settles.
+    const active = { controller: new AbortController(), requestKey, ambiguous: owners.size > 0 };
+    if (active.ambiguous) for (const owner of owners) owner.ambiguous = true;
+    this.activeHttp.add(request);
+    owners.add(active);
+    this.activeRequests.set(scopeKey, owners);
     try {
-      return await runner(signal);
+      return await runner(AbortSignal.any([outerSignal, active.controller.signal]));
     } finally {
-      if (!existed) this.activeRequests.delete(scopeKey);
+      this.activeHttp.delete(request);
+      owners.delete(active);
+      if (owners.size === 0 && this.activeRequests.get(scopeKey) === owners) this.activeRequests.delete(scopeKey);
     }
   }
 
@@ -231,12 +250,15 @@ export class McpController {
     request: Request; body: JsonRpcRequest; base: string; authorized: AuthorizedToken;
     proxyMode: StreamProxyMode; requestKey?: string; progressToken?: unknown; mcpPath: McpResourcePath;
   }): Response {
+    // Stream dispatch starts in a microtask. Claim this HTTP request first.
+    this.activeHttp.add(input.request);
     return createStreamedToolResponse({
       request: input.request, body: input.body, base: input.base, authorized: input.authorized,
       requestKey: input.requestKey, progressToken: input.progressToken, cancellations: this.requestCancellations,
       dispatch: (signal, requestKey, progressToken) => this.trackActiveRequest(
-        input.authorized,
+        input.request, input.authorized,
         input.body.id!,
+        input.mcpPath,
         signal,
         requestKey,
         (trackedSignal) => this.dispatch(input.body, input.base, input.authorized, trackedSignal, requestKey, progressToken, input.mcpPath),
@@ -259,7 +281,8 @@ export class McpController {
     const resource = dispatchManagedJobMonitorResource(
       request,
       this.config.serverInfo,
-      this.config.tools(authorized, true),
+      request.method === "resources/read" && asObject(request.params).uri === CODE_MODE_SDK_RESOURCE_URI
+        ? this.config.tools(authorized, true) : undefined,
     );
     if (resource) return resource;
     const task = await dispatchWorkerTaskOperation(
@@ -272,7 +295,7 @@ export class McpController {
     );
     if (prompt) return prompt;
     if (request.method === "tools/call") return this.callTool(request, base, authorized, signal, requestKey, progressToken, mcpPath);
-    return { status: 200, message: rpcError(request.id, -32601, "Method not found") };
+    return { status: 404, message: rpcError(request.id, -32601, "Method not found") };
   }
 
   private discover(request: JsonRpcRequest): McpDispatchResult {
@@ -310,6 +333,7 @@ function inferProtocolMode(_request: Request, _body: JsonRpcRequest, mcpPath: Mc
   return mcpPath === GEMINI_MCP_PATH ? MCP_2025_PROTOCOL_VERSION : "2026-07-28";
 }
 
-function activeRequestScopeKey(authorized: AuthorizedToken, id: string | number): string {
-  return `${authorized.accountId}:${authorized.clientId}:${typeof id}:${String(id)}`;
+function activeRequestScopeKey(authorized: AuthorizedToken, path: McpResourcePath, id: string | number): string {
+  return JSON.stringify([path, authorized.accountId, authorized.accountVersion, authorized.clientId,
+    authorized.familyId, authorized.role, id]);
 }

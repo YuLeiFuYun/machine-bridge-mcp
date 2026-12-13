@@ -24,6 +24,7 @@ export class DaemonHttpRelayConnection {
     this.descriptor = typeof options.descriptor === "function" ? options.descriptor : () => ({});
     this.ownedCallIds = typeof options.ownedCallIds === "function" ? options.ownedCallIds : () => [];
     this.onMessage = typeof options.onMessage === "function" ? options.onMessage : () => {};
+    this.onStartupFailure = options.onStartupFailure;
     this.onReady = typeof options.onReady === "function" ? options.onReady : () => {};
     this.onDisconnect = typeof options.onDisconnect === "function" ? options.onDisconnect : () => {};
     this.logger = options.logger || {};
@@ -185,6 +186,40 @@ export class DaemonHttpRelayConnection {
     const earliest = Math.max(this.lastRequestStartedAt + this.minimumRequestIntervalMs, this.retryNotBeforeAt);
     if (now < earliest) { this.schedulePoll(earliest - now); return; }
     this.lastRequestStartedAt = now;
+    let body;
+    try { body = this.requestBody(); }
+    catch {
+      this.handleSessionFailure(Object.assign(new Error("invalid daemon HTTP relay envelope"), { code: "protocol_error" }));
+      this.onStartupFailure?.("protocol_error");
+      this.schedulePoll(this.nextPollDelay());
+      return;
+    }
+    const controller = new AbortController();
+    this.inFlight = controller;
+    try {
+      const headers = createDaemonHttpRelayHeaders(
+        this.deviceIdentityProvider(), this.workerUrl, this.expectedServer, this.expectedVersion, body, this.wallNow(),
+      );
+      const response = await this.postRequest({
+        url: this.endpoint, headers, body,
+        timeoutMs: this.takeoverWebSocket && !this.ready ? this.takeoverRequestTimeoutMs : this.requestTimeoutMs,
+        maximumResponseBytes: relayContract.httpFallbackMaximumEnvelopeBytes, signal: controller.signal,
+      });
+      if (this.inFlight !== controller || this.closed) return;
+      this.networkRoute = response.networkRoute || this.networkRoute;
+      await this.handleResponse(response.statusCode, response.body, response.retryAfterMs);
+    } catch (error) {
+      if (this.inFlight !== controller || this.closed) return;
+      this.handleFailure(error);
+      if (error?.code === "device_session_expired") this.onStartupFailure?.("relay_device_session_expired");
+      if (error?.code === "relay_proxy_configuration") this.onStartupFailure?.(error.code);
+    } finally {
+      if (this.inFlight === controller) this.inFlight = null;
+    }
+    if (!this.closed) this.schedulePoll(this.nextPollDelay());
+  }
+
+  requestBody() {
     const descriptor = this.activationToken ? null : (this.descriptor(this.status()) || {});
     const envelope = {
       protocol: 1,
@@ -203,28 +238,7 @@ export class DaemonHttpRelayConnection {
     };
     const availableBytes = relayContract.httpFallbackMaximumEnvelopeBytes - Buffer.byteLength(JSON.stringify(envelope)) + 2;
     envelope.messages = this.outbound.snapshot(availableBytes);
-    const body = JSON.stringify(envelope);
-    const controller = new AbortController();
-    this.inFlight = controller;
-    try {
-      const headers = createDaemonHttpRelayHeaders(
-        this.deviceIdentityProvider(), this.workerUrl, this.expectedServer, this.expectedVersion, body, this.wallNow(),
-      );
-      const response = await this.postRequest({
-        url: this.endpoint, headers, body,
-        timeoutMs: this.takeoverWebSocket && !this.ready ? this.takeoverRequestTimeoutMs : this.requestTimeoutMs,
-        maximumResponseBytes: relayContract.httpFallbackMaximumEnvelopeBytes, signal: controller.signal,
-      });
-      if (this.inFlight !== controller || this.closed) return;
-      this.networkRoute = response.networkRoute || this.networkRoute;
-      await this.handleResponse(response.statusCode, response.body, response.retryAfterMs);
-    } catch (error) {
-      if (this.inFlight !== controller || this.closed) return;
-      this.handleFailure(error);
-    } finally {
-      if (this.inFlight === controller) this.inFlight = null;
-    }
-    if (!this.closed) this.schedulePoll(this.nextPollDelay());
+    return JSON.stringify(envelope);
   }
 
   async handleResponse(statusCode, text, retryAfterMs = 0) {
@@ -323,6 +337,9 @@ export class DaemonHttpRelayConnection {
     const notify = this.ready === true;
     this.recordFailure(error);
     this.resetSession(notify);
+    if (!notify && ["daemon_http_unsupported", "authentication_failed"].includes(error?.code)) {
+      this.onStartupFailure?.(error.code);
+    }
   }
 
   recordFailure(error) {

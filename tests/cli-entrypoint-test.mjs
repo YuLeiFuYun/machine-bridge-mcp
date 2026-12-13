@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import { createServer } from "node:http";
 import { PassThrough } from "node:stream";
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { readLoopbackJson } from "../src/local/transport/network-proxy.mjs";
@@ -45,8 +45,9 @@ assert(versionFlag.status === 0 && versionFlag.stdout.trim() === `${pkg.name} ${
 
 const help = run(["help"]);
 assert(help.status === 0, `help command failed: ${help.stderr}`);
-assert(help.stdout.includes("Usage:") && help.stdout.includes("--log-format") && help.stdout.includes("activate          Deploy/update Worker")
-  && help.stdout.includes("idle-sleep show|set MODE") && help.stdout.includes("workspace migrate OLD NEW"), "help output omitted current CLI options");
+assert(/^Usage:$/m.test(help.stdout) && /--log-format text\|json\b/.test(help.stdout)
+  && /^  activate\s+Deploy\/update Worker/m.test(help.stdout) && /^  idle-sleep show\|set MODE\b/m.test(help.stdout)
+  && /^  workspace migrate OLD NEW\b/m.test(help.stdout), "help output omitted current CLI options");
 assert(help.stdout.includes("newly generated account passwords are included once"), "help output incorrectly claims JSON can never contain a generated password");
 
 const stateRoot = mkdtempSync(join(tmpdir(), "mbm-cli-entrypoint-state-"));
@@ -108,6 +109,26 @@ try {
   const clientConfig = run(["client-config", "codex", "--workspace", workspaceRoot, "--state-dir", stateRoot]);
   assert(clientConfig.status === 0 && clientConfig.stdout.includes("[mcp_servers.machine_bridge]"), `client-config failed: ${clientConfig.stderr}`);
 
+  const tomlArgs = (source) => JSON.parse(source.match(/^args = (\[.*\])$/m)?.[1] ?? "null");
+  const codexArgs = tomlArgs(clientConfig.stdout);
+  assert(codexArgs.at(-2) === "--state-dir" && codexArgs.at(-1) === stateRoot, "Codex configuration lost the explicit state directory");
+  const withSpaces = join(stateRoot, "state with spaces");
+  for (const state of [withSpaces, relative(root, withSpaces), null]) {
+    const generated = run(["client-config", "--workspace", workspaceRoot, "--profile", "review", "--json",
+      ...(state ? ["--state-dir", state, "--all-tools"] : [])]);
+    assert(generated.status === 0, "CLI failed to generate JSON client configuration");
+    const config = JSON.parse(generated.stdout);
+    const expected = [entry, "stdio", "--workspace", persistedWorkspace, "--profile", "review",
+      ...(state ? ["--state-dir", resolve(state), "--all-tools"] : [])];
+    for (const client of ["generic", "claude", "cursor"]) {
+      assert(JSON.stringify(config[client].mcpServers["machine-bridge"].args) === JSON.stringify(expected),
+        "client config did not preserve state-dir as a single absolute argument or changed the default");
+    }
+    assert(JSON.stringify(tomlArgs(config.codex_toml)) === JSON.stringify(expected), "TOML and JSON arguments disagree");
+  }
+  const invalidList = run(["job", "list", "extra", "--workspace", workspaceRoot, "--state-dir", stateRoot]);
+  assert(invalidList.status !== 0 && invalidList.stderr.includes("too many positional"), "job list silently accepted stray arguments");
+
   const removedApprovalCommand = run(["approval", "list", "--workspace", workspaceRoot, "--state-dir", stateRoot]);
   assert(removedApprovalCommand.status === 2 && removedApprovalCommand.stderr.includes("Unknown command"),
     "obsolete approval/lease CLI remained user-accessible");
@@ -118,6 +139,19 @@ try {
   const excessiveMigrationArgs = run(["workspace", "migrate", workspaceRoot, workspaceRoot, workspaceRoot, "--state-dir", stateRoot]);
   assert(excessiveMigrationArgs.status !== 0 && excessiveMigrationArgs.stderr.includes("too many positional arguments"),
     "workspace migrate positional validation accepted an ambiguous extra path");
+
+  const meta = { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} };
+  const logged = spawnSync(process.execPath, [entry, "stdio", "--workspace", workspaceRoot, "--state-dir", stateRoot,
+    "--profile", "review", "--log-format", "json", "--log-level", "debug"], {
+    cwd: root, encoding: "utf8", timeout: 15_000,
+    input: JSON.stringify({ jsonrpc: "2.0", id: 800, method: "tools/call", params: {
+      name: "server_info", arguments: { detail: "summary" }, _meta: { ...meta, "test/private": "server-private-sentinel" },
+    } }) + "\n",
+  });
+  assert(logged.status === 0 && JSON.parse(logged.stdout).id === 800, "stdio JSON log mode contaminated stdout");
+  assert(logged.stderr.trim() && !logged.stderr.includes("server-private-sentinel")
+    && logged.stderr.trim().split("\n").every((line) => JSON.parse(line).component === "stdio"),
+  "stdio did not keep JSON logs private on stderr");
 
   const reset = run(["workspace", "reset", "--state-dir", stateRoot]);
   assert(reset.status === 0 && reset.stdout.includes("selection reset"), `workspace reset failed: ${reset.stderr}`);
@@ -148,6 +182,22 @@ try {
 } finally {
   rmSync(stateRoot, { recursive: true, force: true });
   rmSync(workspaceRoot, { recursive: true, force: true });
+}
+// Help must describe every registered command, including service aliases. Option
+// validation and dispatch are separate registries with an explicit parity check.
+const { CLI_COMMAND_NAMES } = await import("../src/local/cli/cli.mjs");
+const { CLI_OPTION_COMMANDS } = await import("../src/local/cli/cli-activate.mjs");
+assert(JSON.stringify([...CLI_COMMAND_NAMES].sort()) === JSON.stringify([...CLI_OPTION_COMMANDS].sort()),
+  "CLI handlers and option registry disagree");
+const listed = new Set(help.stdout.split("Commands:\n")[1].split("\n\n")[0].split("\n")
+  .map((line) => line.match(/^  ([a-z-]+)\b/)?.[1]).filter(Boolean));
+assert([...CLI_COMMAND_NAMES].every((name) => listed.has(name)), "help omitted a registered command");
+const helpOptions = new Set(help.stdout.match(/--[a-z-]+/g));
+assert(!helpOptions.has("--progressive") && helpOptions.has("--all-tools"), "help promoted a retired discovery option");
+const listedActions = new Set(Array.from(help.stdout.matchAll(/^  ((?:job|resource) [a-z-]+)\b/gm), (m) => m[1]));
+for (const action of ["job list", "job read", "job inspect", "job submit", "job cancel",
+  "resource list", "resource add", "resource remove", "resource check", "resource generate-ssh-key"]) {
+  assert(listedActions.has(action), "help omitted " + action);
 }
 console.log("CLI entrypoint test ok");
 

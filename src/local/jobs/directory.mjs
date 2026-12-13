@@ -192,7 +192,7 @@ export function openPrivateAppendFile(file) {
   return openRegularFileSync(
     file,
     Number(fsConstants.O_WRONLY) | Number(fsConstants.O_CREAT) | Number(fsConstants.O_APPEND),
-    { label: "runner diagnostic path", mode: 0o600, chmod: 0o600, rejectMultipleLinks: true },
+    { label: "runner diagnostic path", chmod: 0o600, rejectMultipleLinks: true },
   ).fd;
 }
 

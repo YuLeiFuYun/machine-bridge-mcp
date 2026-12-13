@@ -7,8 +7,8 @@ import { parseReleaseVersion, requiresSoakForStable } from "./release-channel.mj
 import { verifyCurrentStableSoak } from "./release-soak.mjs";
 import { nestedNpmEnvironment } from "../src/local/deploy/npm.mjs";
 import { createHardenedNpmSession } from "./lib/npm.mjs";
-import { normalizePackRecord, verifyCurrentReleaseAcceptance } from "./release-acceptance.mjs";
-import { stageAcceptedCandidateTarball } from "./accepted-candidate-tarball.mjs";
+import { normalizePackRecord } from "./release-acceptance.mjs";
+import { prepublicationKey, stageAcceptedCandidateTarball, verifyPublicationAcceptance } from "./accepted-candidate-tarball.mjs";
 import { readPublishedNpmPrereleaseIfPresent } from "./published-release.mjs";
 import { isTransientNetworkFailure } from "./network-retry.mjs";
 import { releaseCommandFailure, releaseDiagnostic, releaseDiagnosticEvent } from "./release-diagnostic.mjs";
@@ -41,14 +41,13 @@ export function npmPublishArguments(version, mode) {
 export async function publishCurrentNpmPackage(repositoryRoot, mode, options = {}) {
   const repository = resolve(repositoryRoot);
   const pkg = JSON.parse(readFileSync(resolve(repository, "package.json"), "utf8"));
-  const rawVersion = options.version || (mode === "prerelease" && !pkg.version.includes("-") ? `${pkg.version}-beta.1` : pkg.version);
-  const parsed = parseReleaseVersion(rawVersion);
+  const parsed = parseReleaseVersion(pkg.version);
   const publishArgs = npmPublishArguments(parsed.raw, mode);
   const explicitNpmCli = String(options.npmCli || "").trim();
   const lifecycleNpmCli = String(options.lifecycleNpmCli || process.env.npm_execpath || explicitNpmCli).trim();
   if (!lifecycleNpmCli) throw new Error("npm publication must run through npm so npm_execpath is available");
   const prepareCandidate = options.prepareCandidate || stageAcceptedCandidateTarball;
-  const verifyAcceptance = options.verifyAcceptance || verifyCurrentReleaseAcceptance;
+  const verifyAcceptance = options.verifyAcceptance || verifyPublicationAcceptance;
 
   const createSession = options.createSession || createHardenedNpmSession;
   const run = options.run || runNpmPublicationProcess;
@@ -71,6 +70,7 @@ export async function publishCurrentNpmPackage(repositoryRoot, mode, options = {
       maxBuffer: 8 * 1024 * 1024,
       windowsHide: true,
     };
+    delete processOptions.env[prepublicationKey];
     await runNpmStage(run, npmCli, sourceDependencyTreeInstallArguments(repository), {
       ...processOptions,
       timeout: sourceDependencyTreeInstallTimeoutMs,
@@ -84,6 +84,9 @@ export async function publishCurrentNpmPackage(repositoryRoot, mode, options = {
       env: processOptions.env,
     });
     if (acceptance.required !== true) throw new Error("npm publication requires current local candidate acceptance");
+    if (acceptance.metadata.package_name !== pkg.name || acceptance.metadata.package_version !== parsed.raw) {
+      throw new Error("accepted package identity does not match the requested publication");
+    }
     candidate = prepareCandidate(repository, acceptance, {
       ...options,
       npmCli,
@@ -93,7 +96,12 @@ export async function publishCurrentNpmPackage(repositoryRoot, mode, options = {
     await runNpmStage(run, npmCli, [
       "run", "--dry-run=false", "--workspaces=false", "--global=false", "--ignore-scripts=false",
       "--if-present=false", "--logs-max=0", "--tag", parsed.npmTag, "--prefix", repository, "prepublishOnly",
-    ], { ...processOptions, timeout: prepublicationTimeout }, "npm prepublication verification");
+    ], {
+      ...processOptions,
+      env: candidate.handoff ? { ...processOptions.env, [prepublicationKey]: candidate.handoff } : processOptions.env,
+      timeout: prepublicationTimeout,
+    }, "npm prepublication verification");
+    candidate.revalidate?.();
     const preflightArgs = [
       publishArgs[0], candidate.path,
       ...publishArgs.slice(1).map((value) => value === "--dry-run=false" ? "--dry-run=true" : value),
@@ -109,6 +117,7 @@ export async function publishCurrentNpmPackage(repositoryRoot, mode, options = {
       assertPublishedCandidate(preexisting, acceptance.metadata, parsed.npmTag);
       publication = publicationResult(parsed, acceptance.metadata, { alreadyPublished: true });
     } else {
+      candidate.revalidate?.();
       let uploadError = null;
       try {
         const uploadOptions = { ...processOptions, stdio: npmPublicationUploadStdio(options) };

@@ -3,7 +3,8 @@ import { createHash } from "node:crypto";
 import relayContract from "../../shared/relay-contract.json" with { type: "json" };
 import { clampInteger } from "../../shared/numbers.mjs";
 import serverMetadata from "../../shared/server-metadata.json" with { type: "json" };
-import { ACTIVE_JOB_STATES } from "./terminal-base.mjs";
+import { ACTIVE_JOB_STATES, managedJobMainOutcome } from "./terminal-base.mjs";
+import { assertSupportedManagedJobPlan } from "./plan-compatibility.mjs";
 import { createMonotonicDeadline } from "../core/timing.mjs";
 import { managedJobDependencyCount } from "./dependencies.mjs";
 import { managedJobRecoveryAttempts, managedJobRecoveryHistory, managedJobRecoveryHistoryComplete } from "./redaction.mjs";
@@ -22,7 +23,8 @@ export function managedJobPlanSha256(plan) {
  */
 export function assertManagedJobPlanIntegrity(plan, status, message = "managed job plan integrity check failed") {
   if (!plan || typeof plan !== "object" || Array.isArray(plan)) throw new Error(message);
-  const expected = String(status?.plan_sha256 || "");
+  assertSupportedManagedJobPlan(plan);
+  const expected = typeof status?.plan_sha256 === "string" ? status.plan_sha256 : "";
   const actual = managedJobPlanSha256(plan);
   if (!/^[a-f0-9]{64}$/.test(expected) || actual !== expected) throw new Error(message);
   return actual;
@@ -31,7 +33,7 @@ export function assertManagedJobPlanIntegrity(plan, status, message = "managed j
 export function createManagedJobResourceContext(materialize) {
   let attempted = false;
   /** @type {any} */
-  let value = { paths: {}, bytes: {}, redactions: {}, temporaryPaths: {} };
+  let value = { paths: Object.create(null), bytes: Object.create(null), redactions: Object.create(null), temporaryPaths: Object.create(null) };
   /** @type {any} */
   let error = null;
   return {
@@ -246,7 +248,7 @@ export function projectManagedJobResult(result, { includeResourceAdmissionTiming
 
 /**
  * Return the stable public status shape without runner identity or internal paths.
- * @param {{job_id?: unknown, name?: unknown, continuation_mode?: unknown, status?: unknown, created_at?: unknown, started_at?: unknown,
+ * @param {{job_id?: unknown, name?: unknown, continuation_mode?: unknown, status?: unknown, main_outcome?: unknown, created_at?: unknown, started_at?: unknown,
  * finished_at?: unknown, current_phase?: unknown, current_step?: unknown, approval?: unknown, plan_sha256?: unknown,
  * cleanup_guarantee?: unknown, error_class?: unknown, cleanup_error_class?: unknown, recovery_attempts?: unknown, recovery_history?: unknown, result_persisted?: unknown,
  * terminal_record_error_class?: unknown, artifact_cleanup_pending?: unknown, artifact_cleanup_error_class?: unknown,
@@ -258,6 +260,7 @@ export function publicStatus(status) {
     name: status.name,
     ...(status.continuation_mode === "task_supervisor" ? { continuation_mode: "task_supervisor" } : {}),
     status: status.status,
+    main_outcome: managedJobMainOutcome(status),
     created_at: status.created_at,
     started_at: status.started_at ?? null,
     finished_at: status.finished_at ?? null,
@@ -271,7 +274,7 @@ export function publicStatus(status) {
     recovery_attempts: managedJobRecoveryAttempts(status),
     recovery_history: managedJobRecoveryHistory(status),
     recovery_history_complete: managedJobRecoveryHistoryComplete(status),
-    result_persisted: typeof status.result_persisted === "boolean" ? status.result_persisted : null,
+    result_persisted: status.result_persisted == null ? null : status.result_persisted === true,
     terminal_record_error_class: status.terminal_record_error_class ?? null,
     artifact_cleanup_pending: status.artifact_cleanup_pending === true,
     artifact_cleanup_error_class: status.artifact_cleanup_error_class ?? null,

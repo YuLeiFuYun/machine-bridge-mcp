@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import relayContract from "../shared/relay-contract.json" with { type: "json" };
-import { MCP_REMOVED_PROTOCOL_MESSAGE } from "../shared/mcp-protocol.mjs";
+import { handleAuthorizedMcpRequest } from "./mcp/http-request.ts";
+import { callHostedTool } from "./room/hosted-tool.ts";
 import { PendingCallRegistrationError, PendingCallRegistry, MAX_PENDING_CALLS, WORKER_PENDING_REGISTRY_OPTIONS, assertWorkerPendingCallAdmission, pendingCapacityProjection } from "./daemon/pending-calls.ts";
 import { daemonLivenessDeadlineMs } from "./daemon/liveness.ts";
 import { DaemonRegistry, daemonStatusSnapshot } from "./daemon/registry.ts";
@@ -10,8 +11,8 @@ import { cancelReadyDaemonAuthority, readyDaemonWaiterSnapshot, immediateReadyDa
 import { handleReadyDaemonMessage } from "./daemon/ready-messages.ts";
 import { processRuntimeAlarm, scheduleRuntimeAlarm } from "./room/runtime-alarm.ts";
 import { handleDaemonHttpRelay } from "./daemon/http-controller.ts";
-import { MCP_2025_PROTOCOL_VERSION, McpController } from "./mcp/controller.ts";
-import { GEMINI_MCP_PATH, isMcpResourcePath, NATIVE_MCP_PATH, type McpResourcePath, HttpError, applyCors, baseUrl, corsPreflight, discardRequestBody, json, mcpOriginRejection, methodNotAllowed, parseJsonRequest, workerErrorClass } from "./core/http.ts";
+import { McpController } from "./mcp/controller.ts";
+import { GEMINI_MCP_PATH, isMcpResourcePath, NATIVE_MCP_PATH, type McpResourcePath, HttpError, applyCors, baseUrl, corsPreflight, json, mcpOriginRejection, methodNotAllowed, workerErrorClass } from "./core/http.ts";
 import { authorizeMcpRequest } from "./mcp/access.ts";
 import { mcpStreamProxyMode } from "./mcp/response-proxy.ts";
 import { buildServerInfoResult, serverInfoDetail, MCP_DISCOVERY_TTL_MS, MCP_INSTRUCTIONS, MCP_PROTOCOL_VERSIONS, MCP_SERVER_CAPABILITIES, MCP_TOOL_LIST_TTL_MS, SERVER_NAME, mcpServerInfo } from "./room/server-info.ts";
@@ -20,24 +21,21 @@ import { daemonToolTimeoutBudget, daemonToolRecovery } from "./core/tool-timeout
 import { WorkerObservability } from "./core/observability.ts";
 import { readWorkerContinuityEvidence, recordWorkerClientCancellation, recordWorkerSocketDisconnect } from "./daemon/continuity-evidence.ts";
 import { dispatchedDaemonCancellationError, dispatchedDaemonDisconnectError, dispatchedDaemonTimeoutError, publicWorkerToolError, revokedDaemonAuthorityError, WorkerToolError } from "./core/errors.ts";
-import { accountRoleAllowsTool, type AuthorizedToken, decorateProjectOverview } from "./oauth/authority.ts";
+import type { AuthorizedToken } from "./oauth/authority.ts";
 import { OAuthController } from "./oauth/controller.ts";
 import { authorityRevocations } from "./oauth/authority-revocations.ts";
 import { deliverAuthorityRevocations, type DaemonHttpChannel } from "./daemon/http-channel.ts";
-import { validateWorkerToolArguments, workerToolParameterHeaders, workspaceTools } from "./mcp/tool-catalog.ts";
-import { workerAuthorityContext, workerToolsForRole } from "./mcp/tool-authority.ts";
-import { McpHttpContractError, httpHeaderContractError, removedProtocolResponse, validateHttpRequest } from "./mcp/http-contract.ts";
+import { workerToolParameterHeaders } from "./mcp/tool-catalog.ts";
+import { workerAuthorityContext, workerCatalogForRole } from "./mcp/tool-authority.ts";
 import { randomToken } from "./oauth/state.ts";
-import { projectOverviewDetail, projectProjectOverview } from "../shared/project-overview-projection.mjs";
-import { asObject, isJsonRpcRequest, isJsonRpcResponse, rpcError } from "./mcp/jsonrpc.ts";
 import { managedJobReadArgumentsWithinExecutionBudget, managedJobReadExecutionBudgetHasHeadroom } from "./mcp/managed-job-contract.ts";
-import { daemonToolRedeliveryArguments, hostedManagedJobDaemonArguments, projectHostedManagedJobResult } from "./room/managed-job-hosted.ts";
-import { cancelManagedJobMonitorClaimsIfAvailable, claimManagedJobMonitor, hasManagedJobMonitorClaimIfAvailable, ManagedJobMonitorClaimStore, JOB_MONITOR_CLAIM_TOOL, JOB_MONITOR_READ_TOOL, JOB_MONITOR_RENDER_TOOL, managedJobMonitorReadDaemonArguments, projectManagedJobMonitorStatus, renderManagedJobMonitor } from "./mcp/job-monitor.ts";
+import { daemonToolRedeliveryArguments } from "./room/managed-job-hosted.ts";
+import { cancelManagedJobMonitorClaimsIfAvailable, ManagedJobMonitorClaimStore } from "./mcp/job-monitor.ts";
 import { McpTaskService } from "./mcp/tasks.ts";
 import { closeWebSocketQuietly } from "./core/websocket-protocol.ts";
 import { DaemonWebSocketController } from "./daemon/websocket-controller.ts";
 
-const SERVER_VERSION = "3.0.0-beta.225";
+const SERVER_VERSION = "3.0.0-beta.227";
 
 const MCP_SERVER_INFO = mcpServerInfo(SERVER_VERSION);
 
@@ -51,9 +49,12 @@ export class BridgeRoom extends DurableObject<BridgeEnv> {
   private readonly oauth: OAuthController;
   private readonly daemonRegistry: DaemonRegistry;
   private readonly daemonWebSocket: DaemonWebSocketController;
-  private readonly mcp: McpController; private readonly jobMonitorClaims: ManagedJobMonitorClaimStore; private readonly mcpTaskService: McpTaskService;
+  private readonly mcp: McpController;
+  private readonly jobMonitorClaims: ManagedJobMonitorClaimStore;
+  private readonly mcpTaskService: McpTaskService;
   constructor(ctx: DurableObjectState, env: BridgeEnv) {
-    super(ctx, env); this.jobMonitorClaims = new ManagedJobMonitorClaimStore(ctx.storage);
+    super(ctx, env);
+    this.jobMonitorClaims = new ManagedJobMonitorClaimStore(ctx.storage);
     this.oauth = new OAuthController(
       ctx, env, SERVER_NAME, SERVER_VERSION,
       (event) => this.observability.oauthRefreshEvent(event),
@@ -82,12 +83,17 @@ export class BridgeRoom extends DurableObject<BridgeEnv> {
       toolListTtlMs: MCP_TOOL_LIST_TTL_MS,
       taskStore: this.mcpTaskService.store,
       resolveTaskCredentials: this.mcpTaskService.resolveCredentials,
-      tools: (authorized, includeJobMonitor) => workerToolsForRole(authorized.role, includeJobMonitor),
+      tools: (authorized, includeJobMonitor) => workerCatalogForRole(authorized.role, includeJobMonitor).tools,
+      hasTool: (authorized, name, includeJobMonitor) => workerCatalogForRole(authorized.role, includeJobMonitor).has(name),
       recordError: (code) => this.observability.recordError(code),
       cancelClientRequest: (requestKey) => this.cancelClientRequest(requestKey),
-      callTool: ({ name, args, base, authorized, signal, requestKey, clientCapabilities, progressToken, mcpPath, includeJobMonitor }) => this.callTool(
-        name, args, base, authorized, requestKey, signal, clientCapabilities, progressToken, mcpPath, includeJobMonitor,
-      ),
+      callTool: (input) => callHostedTool({
+        jobMonitorClaims: this.jobMonitorClaims, identityKey: () => this.oauth.identityKey(),
+        callDaemonTool: (...args) => this.callDaemonTool(...args),
+        serverInfoResult: (...args) => this.serverInfoResult(...args),
+        monitorFailure: (operation, errorClass) => this.observability.event("warn",
+          "managed_job.monitor.coordination_unavailable", { operation, error_class: errorClass }),
+      }, input),
     });
   }
   async fetch(request: Request): Promise<Response> {
@@ -214,65 +220,9 @@ export class BridgeRoom extends DurableObject<BridgeEnv> {
       requiredScope: SERVER_NAME,
     });
     if (access.response) return access.response;
-    const headerContractError = httpHeaderContractError(request);
-    if (headerContractError) {
-      await discardRequestBody(request, bodyLimitBytes);
-      return json(rpcError(null, headerContractError.code, headerContractError.message, headerContractError.data), headerContractError.status);
-    }
-
-    if (path === GEMINI_MCP_PATH) {
-      if (request.headers.has("Mcp-Session-Id") || request.headers.has("Last-Event-ID")) {
-        await discardRequestBody(request, bodyLimitBytes);
-        return json(rpcError(null, -32600, "This endpoint has no session or replay support"), 400);
-      }
-      const headerVersion = request.headers.get("MCP-Protocol-Version");
-      if (headerVersion !== null && headerVersion !== MCP_2025_PROTOCOL_VERSION) {
-        await discardRequestBody(request, bodyLimitBytes);
-        return json(rpcError(null, -32600, "Unsupported MCP-Protocol-Version"), 400);
-      }
-    }
-
-    let body: unknown;
-    try { body = await parseJsonRequest(request, bodyLimitBytes); }
-    catch (error) {
-      if (error instanceof HttpError && error.code === "invalid_json") {
-        return json(rpcError(null, -32700, "Parse error"), 400);
-      }
-      throw error;
-    }
-    if (isJsonRpcResponse(body)) {
-      if (path === GEMINI_MCP_PATH) return new Response(null, { status: 202 });
-      return json(rpcError(null, -32600, "Clients must not send JSON-RPC responses"), 400);
-    }
-    if (!isJsonRpcRequest(body) || (path === GEMINI_MCP_PATH && body.id === null)) {
-      return json(rpcError(null, -32600, "Invalid JSON-RPC request"), 400);
-    }
-    if (path === GEMINI_MCP_PATH) {
-      if (body.id === undefined) return new Response(null, { status: 202 });
-      return await this.mcp.handleRequest({
-        request, body, base, authorized: access.authorized, proxyMode: "", protocolMode: MCP_2025_PROTOCOL_VERSION, mcpPath: path,
-      });
-    }
-
-    try {
-      if (request.headers.has("Last-Event-ID")) {
-        return json(rpcError(body.id ?? null, -32601, MCP_REMOVED_PROTOCOL_MESSAGE, { supported: [...MCP_PROTOCOL_VERSIONS] }), 400);
-      }
-      const removed = removedProtocolResponse(request, body, MCP_PROTOCOL_VERSIONS);
-      if (removed) return removed;
-      const mcpMetadata = validateHttpRequest({
-        request, body, tools: workerToolsForRole(access.authorized.role) as Array<{ name: string; inputSchema?: unknown }>,
-      });
-      return await this.mcp.handleRequest({
-        request, body, base, authorized: access.authorized, proxyMode, progressToken: mcpMetadata.progressToken,
-        protocolMode: "2026-07-28", mcpPath: path,
-      });
-    } catch (error) {
-      if (error instanceof McpHttpContractError) {
-        return json(rpcError(body.id, error.code, error.message, error.data), error.status);
-      }
-      throw error;
-    }
+    return handleAuthorizedMcpRequest({
+      request, base, path, proxyMode, bodyLimitBytes, authorized: access.authorized, controller: this.mcp,
+    });
   }
 
   private async serverInfoResult(
@@ -295,57 +245,7 @@ export class BridgeRoom extends DurableObject<BridgeEnv> {
       clientToolSchemaGeneration: args?.client_tool_schema_generation,
     }, serverInfoDetail(args));
   }
-  private assertWorkerToolArguments(name: string, args: unknown, includeJobMonitor = true): void {
-    const validation = validateWorkerToolArguments(name, args, includeJobMonitor);
-    if (!validation.known) throw new WorkerToolError("not_found", "unknown tool");
-    if (!validation.valid) {
-      try { daemonToolTimeoutBudget(name, asObject(args)); }
-      catch (error) { if (error instanceof WorkerToolError) throw error; }
-      throw new WorkerToolError(
-        "invalid_request",
-        "tool arguments do not match the input schema",
-        false,
-        { tool: name, validation_issues: [...validation.issues] },
-      );
-    }
-  }
-  private async callTool(
-    name: string, args: Record<string, unknown>, base: string, authorized: AuthorizedToken,
-    requestKey?: string, signal?: AbortSignal, clientCapabilities?: Record<string, unknown>, _progressToken?: unknown,
-    mcpPath: McpResourcePath = NATIVE_MCP_PATH, includeJobMonitor = mcpPath !== GEMINI_MCP_PATH,
-  ): Promise<unknown> {
-    this.assertWorkerToolArguments(name, args, includeJobMonitor);
-    if (name === "server_info") return this.serverInfoResult(base, authorized, args, mcpPath, includeJobMonitor);
-    if (!includeJobMonitor && (name === JOB_MONITOR_RENDER_TOOL || name === JOB_MONITOR_CLAIM_TOOL || name === JOB_MONITOR_READ_TOOL)) {
-      throw new WorkerToolError("not_found", "unknown tool");
-    }
-    if ((name === JOB_MONITOR_RENDER_TOOL || name === JOB_MONITOR_CLAIM_TOOL || name === JOB_MONITOR_READ_TOOL) && !accountRoleAllowsTool(authorized.role, "start_job")) throw new WorkerToolError("authorization_denied", "managed-job monitor is not allowed for this account role");
-    if (name === JOB_MONITOR_RENDER_TOOL) return renderManagedJobMonitor(this.jobMonitorClaims, args, authorized, this.oauth.identityKey());
-    if (name === JOB_MONITOR_CLAIM_TOOL) return claimManagedJobMonitor(this.jobMonitorClaims, args, authorized, this.oauth.identityKey());
-    if (name === JOB_MONITOR_READ_TOOL) return projectManagedJobMonitorStatus(await this.callDaemonTool("read_job", await managedJobMonitorReadDaemonArguments(this.jobMonitorClaims, args, authorized, this.oauth.identityKey()), authorized, requestKey, signal), args.job_id);
-    if (workspaceTools.some((tool) => tool.name === name)) {
-      if (!accountRoleAllowsTool(authorized.role, name)) throw new WorkerToolError("authorization_denied", "tool is not allowed for this account role");
-      const overviewDetail = name === "project_overview" ? projectOverviewDetail(args) : "full";
-      const daemonArgs = await hostedManagedJobDaemonArguments(name, name === "project_overview" ? {} : args,
-        authorized, this.oauth.identityKey());
-      const result = await this.callDaemonTool(name, daemonArgs, authorized, requestKey, signal);
-      if (name === "project_overview") {
-        return projectProjectOverview(decorateProjectOverview(result, { accountId: authorized.accountId,
-          accountVersion: authorized.accountVersion, role: authorized.role }, { includeJobMonitor }), overviewDetail);
-      }
-      const monitorJobId = name === "read_job" ? args.job_id : asObject(result).job_id;
-      const uiMonitorClaimed = includeJobMonitor
-        ? await hasManagedJobMonitorClaimIfAvailable(this.jobMonitorClaims, monitorJobId, args.ui_monitor_id, authorized, (operation, error) => this.observability.event("warn", "managed_job.monitor.coordination_unavailable", { operation, error_class: workerErrorClass(error) }))
-        : false;
-      return projectHostedManagedJobResult(name, result, authorized, this.oauth.identityKey(), {
-        clientCapabilities,
-        ...(includeJobMonitor ? { uiMonitorStore: this.jobMonitorClaims } : {}),
-        uiMonitorClaimed,
-        onMonitorCoordinationFailure: (operation, error) => this.observability.event("warn", "managed_job.monitor.coordination_unavailable", { operation, error_class: workerErrorClass(error) }),
-      });
-    }
-    throw new Error("unknown tool");
-  }
+
   private async callDaemonTool(
     name: string,
     args: Record<string, unknown>,

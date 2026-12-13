@@ -30,6 +30,7 @@ export { parseAst } from "../../scripts/lib/verification.mjs";
  *   memberProperty?: string,
  *   line: number,
  *   argumentCount: number,
+ *   argumentNames: Array<string | null>,
  * }} SemanticCall
  */
 
@@ -276,7 +277,15 @@ export function findSemanticCalls(astOrSource, query, filename = "module.ts") {
           memberObject,
           memberProperty,
           line: node.loc?.start?.line || 1,
-          argumentCount: Array.isArray(node.arguments) ? node.arguments.length : 0,
+          argumentCount: node.arguments.length,
+          argumentNames: node.arguments.map((argument) => {
+            if (argument.type === "Identifier") return argument.name;
+            if (argument.type === "MemberExpression" && !argument.computed
+                && argument.object.type === "Identifier" && argument.property.type === "Identifier") {
+              return argument.object.name + "." + argument.property.name;
+            }
+            return null;
+          }),
         });
       }
     }

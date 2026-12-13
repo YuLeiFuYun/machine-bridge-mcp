@@ -1,6 +1,6 @@
 import { normalizeActivationRecovery } from "../src/shared/activation-recovery.mjs";
 import { EXECUTION_SURFACE, executionSurface } from "../src/local/core/authority.mjs";
-import { runCf as defaultRunCf } from "../src/local/deploy/shell.mjs";
+import { runCf as defaultRunCf } from "../src/local/deploy/cloudflare-cli.mjs";
 import { ensureCfAuthenticated } from "../src/local/deploy/cf-project.mjs";
 
 export function assertPersistentActivationExecutionSurface(environment = process.env) {

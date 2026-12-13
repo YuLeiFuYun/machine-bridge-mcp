@@ -1,7 +1,47 @@
 import assert from "node:assert/strict";
 import fc from "fast-check";
-import { BoundedOutput } from "../src/local/files/workspace-transaction.mjs";
+import { BoundedOutput } from "../src/local/process/bounded-output.mjs";
 import { ProcessOutputStream } from "../src/local/process/settlement.mjs";
+
+const queued = new ProcessOutputStream(1024 * 1024);
+assert.equal(queued.storage.length, 0, "unused continuation preallocates full storage");
+const incremental = Buffer.from("a甲".repeat(96));
+for (let n = 1; n <= 5; n++) {
+  queued.append(incremental);
+  const snapshot = queued.read(0, 4096);
+  assert.equal(snapshot.data, incremental.toString().repeat(n));
+  assert.equal(snapshot.next_offset, incremental.length * n);
+  assert(queued.storage.length <= 4096);
+}
+queued.append(Buffer.alloc(queued.maximumBytes - 1, 120));
+assert.equal(queued.storage.length, queued.maximumBytes);
+const part = queued.read(0, 4);
+assert.equal(part.truncated_before, true);
+assert.equal(part.start_offset, 5 * incremental.length - 1);
+assert.equal(part.encoding, "base64");
+assert.deepEqual(Buffer.from(part.data_base64, "base64"), Buffer.of(incremental.at(-1), 120, 120, 120));
+
+const lazy = new BoundedOutput(1024 * 1024);
+assert.equal(lazy.fullBuffer.length + lazy.tailBuffer.length, 0, "empty capture preallocates output capacity");
+lazy.append(Buffer.from("short"));
+assert(lazy.fullBuffer.length <= 4096 && lazy.tailBuffer.length === 0);
+assert.equal(lazy.full.toString(), "short");
+lazy.append(Buffer.alloc(lazy.maximum, 122));
+assert.equal(lazy.fullBuffer.length, 0, "truncated capture retains the superseded full copy");
+assert.equal(lazy.head.length + lazy.tailBuffer.length, lazy.maximum);
+assert.equal(lazy.full, null);
+const literal = Buffer.from("\uFEFFa😀é界\uFEFF好🙂z");
+for (let cap = 1; cap <= literal.length; cap++) {
+  const partitioned = new BoundedOutput(cap);
+  for (const byte of literal) partitioned.append(Buffer.of(byte));
+  if (cap === literal.length) assert.equal(partitioned.text(), literal.toString());
+  else {
+    const [head, tail] = partitioned.text().split(/\n\n\[truncated \d+ bytes; preserved beginning and end\]\n\n/);
+    assert.doesNotMatch(head + tail, /\ufffd/);
+    assert(literal.toString().startsWith(head) && literal.toString().endsWith(tail));
+    assert.equal(partitioned.truncatedBytes, literal.length - Buffer.byteLength(head + tail));
+  }
+}
 
 const capacity = 128;
 const chunk = Buffer.alloc(4 * 1024 * 1024, 120);

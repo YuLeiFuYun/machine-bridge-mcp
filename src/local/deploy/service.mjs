@@ -338,7 +338,7 @@ function ensurePrivateLogFile(file) {
   const opened = openRegularFileSync(
     file,
     Number(fsConstants.O_WRONLY) | Number(fsConstants.O_CREAT) | Number(fsConstants.O_APPEND),
-    { label: "autostart log path", mode: 0o600, chmod: 0o600, rejectMultipleLinks: true },
+    { label: "autostart log path", chmod: 0o600, rejectMultipleLinks: true },
   );
   closeSync(opened.fd);
 }

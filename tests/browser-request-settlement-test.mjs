@@ -118,4 +118,14 @@ const malformedRead = invalidBrowserResponseSettlement(readOnly);
 assert.equal(malformedRead.code, "execution_failed");
 assert.equal(malformedRead.details, undefined);
 
+const activating = { method: "manage_tabs", activation: true, dispatchAttempted: true };
+for (const envelope of [null, { phase: "focused", settlement: "not_started" }, { phase: ["activated"], settlement: "unknown" },
+  { phase: "constructor", settlement: "applied" }, { phase: "focused" }]) {
+  const result = browserRequestResponseError("legacy activation response", activating, envelope);
+  assert.equal(result.details?.effect_settlement, "unknown");
+  assert.equal(result.retryable, false);
+}
+const conflict = browserRequestResponseError("browser broker is busy", activating, { phase: "activated", settlement: "unknown" });
+assert.equal(conflict.retryable, false);
+assert.equal(conflict.details?.effect, "activation_applied");
 console.log("browser request settlement test ok");

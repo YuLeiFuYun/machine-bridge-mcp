@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-// Source checkouts run the full fast verification plan. The published package
+// Source checkouts run the fast preflight. The published package
 // intentionally does not ship tests/ or the verification runner, so it runs a
 // self-contained runtime smoke instead of failing with MODULE_NOT_FOUND.
 //
@@ -9,7 +9,7 @@
 // package with a broken runtime, missing catalog, or unusable protocol layer
 // report a passing `npm test`.
 import { existsSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { spawn, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -41,44 +41,110 @@ function requestMeta() {
   };
 }
 
-async function main() {
-  const workspace = await mkdtemp(join(tmpdir(), "mbm-installed-smoke-workspace-"));
-  const stateDir = await mkdtemp(join(tmpdir(), "mbm-installed-smoke-state-"));
-  const child = spawn(process.execPath, [
-    binary, "stdio", "--workspace", workspace, "--state-dir", stateDir,
-  ], { cwd: workspace, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+async function waitForClose(closed, timeoutMs) {
+  let timer;
+  try {
+    return await Promise.race([closed, new Promise((resolve) => {
+      timer = setTimeout(() => resolve({ code: "timeout" }), timeoutMs);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
+async function main() {
+  const tempRoot = await mkdtemp(join(tmpdir(), "mbm-installed-smoke-"));
+  const workspace = join(tempRoot, "workspace");
+  const stateDir = join(tempRoot, "state");
+  let child;
+  let childClosed;
+  let primaryError;
+  let toolCount;
+
+  try {
+    await mkdir(workspace, { mode: 0o700 });
+    await mkdir(stateDir, { mode: 0o700 });
+    await writeFile(join(workspace, "smoke.txt"), marker + "\n", { encoding: "utf8", mode: 0o600 });
+    child = spawn(process.execPath, [
+      binary, "stdio", "--workspace", workspace, "--state-dir", stateDir,
+    ], { cwd: workspace, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    childClosed = new Promise((resolve) => {
+      child.once("close", (code, signal) => resolve({ code, signal }));
+    });
+    toolCount = await checkStdio(child, childClosed);
+  } catch (error) {
+    primaryError = error;
+  }
+
+  try {
+    if (child) {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      // Signal delivery is not settlement; on Windows the cwd can remain locked.
+      if ((await waitForClose(childClosed, 5_000)).code === "timeout") {
+        child.unref();
+        throw new Error("stdio child close was not observed; temporary files were retained");
+      }
+    }
+    await rm(tempRoot, { recursive: true, force: true });
+  } catch (error) {
+    if (primaryError) {
+      throw new AggregateError([primaryError, error], primaryError.message + "; cleanup failed: " + error.message);
+    }
+    throw error;
+  }
+  if (primaryError) throw primaryError;
+  console.log("installed package smoke passed: " + toolCount + " tools, discovery, and read_file round-trip");
+}
+
+async function checkStdio(child, childClosed) {
   let stderr = "";
+  let channelError;
   const pending = new Map();
-  const childClosed = new Promise((resolve) => { child.once("close", (code, signal) => resolve({ code, signal })); });
+  const failChannel = (error) => {
+    channelError ??= error;
+    for (const waiter of pending.values()) waiter.reject(channelError);
+  };
+  child.on("error", failChannel);
+  child.stdin.on("error", failChannel);
+  child.stdout.on("error", failChannel);
+  child.stderr.on("error", failChannel);
+  void childClosed.then(() => {
+    if (pending.size) failChannel(new Error("stdio server closed before the response"));
+  });
+
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+  lines.on("error", failChannel);
   lines.on("line", (line) => {
     let message;
     try {
       message = JSON.parse(line);
     } catch {
-      fail(`installed package emitted non-JSON stdout during the stdio smoke: ${JSON.stringify(line.slice(0, 200))}`);
+      failChannel(new Error("installed package emitted non-JSON stdout during the stdio smoke"));
+      return;
     }
-    const waiter = pending.get(message.id);
-    if (waiter) {
-      pending.delete(message.id);
-      waiter(message);
-    }
+    pending.get(message?.id)?.resolve(message);
   });
   child.stderr.on("data", (chunk) => {
-    stderr = `${stderr}${chunk}`.slice(-16 * 1024);
+    stderr = (stderr + chunk).slice(-16 * 1024);
   });
 
   try {
-    await writeFile(join(workspace, "smoke.txt"), `${marker}\n`, "utf8");
-    const call = (id, method, params) => new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
+    const call = async (id, method, params) => {
+      if (channelError) throw channelError;
+      let timer;
+      try {
+        return await new Promise((resolve, reject) => {
+          timer = setTimeout(() => {
+            reject(new Error("installed package did not answer " + method + " within " + REQUEST_TIMEOUT_MS + "ms"));
+          }, REQUEST_TIMEOUT_MS);
+          pending.set(id, { resolve, reject });
+          child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+        });
+      } finally {
+        clearTimeout(timer);
         pending.delete(id);
-        reject(new Error(`installed package did not answer ${method} within ${REQUEST_TIMEOUT_MS}ms`));
-      }, REQUEST_TIMEOUT_MS);
-      pending.set(id, (message) => { clearTimeout(timer); resolve(message); });
-      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
-    });
+      }
+    };
 
     const discovered = await call(1, "server/discover", { _meta: requestMeta() });
     if (discovered.error) throw new Error(`server/discover failed: ${JSON.stringify(discovered.error)}`);
@@ -111,25 +177,19 @@ async function main() {
     }
 
     child.stdin.end();
-    const closed = await Promise.race([
-      childClosed,
-      new Promise((resolve) => { setTimeout(() => resolve({ code: "timeout" }), 10_000); }),
-    ]);
+    const closed = await waitForClose(childClosed, 10_000);
     if (closed.code !== 0) {
-      throw new Error(`installed package stdio server exited with ${JSON.stringify(closed)}${stderr ? `; stderr: ${stderr.trim()}` : ""}`);
+      throw new Error("installed package stdio server exited with " + JSON.stringify(closed)
+        + (stderr ? "; stderr: " + stderr.trim() : ""));
     }
-    console.log(`installed package smoke passed: ${tools.length} tools, discovery, and read_file round-trip`);
+    if (channelError) throw channelError;
+    return tools.length;
   } finally {
-    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
     lines.close();
-    await rm(workspace, { recursive: true, force: true });
-    await rm(stateDir, { recursive: true, force: true });
+    child.stdin.destroy();
+    child.stdout.destroy();
+    child.stderr.destroy();
   }
-}
-
-function fail(message) {
-  console.error(message);
-  process.exit(1);
 }
 
 main().catch((error) => {

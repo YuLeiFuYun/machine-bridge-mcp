@@ -1,12 +1,11 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { availableParallelism, tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { fileURLToPath } from "node:url";
 import { FAST_CHECK_TASKS, SERIAL_FAST_CHECK_TASKS, checkTasks } from "./check-plan.mjs";
-import { COVERAGE_FIXTURE_TESTS, directNodeTestFiles, runVerificationPlan } from "./check-runner.mjs";
+import { runVerificationPlan } from "./check-runner.mjs";
+import { coverageTasksForPlan, createFullCoverageContext, withoutFullCoverageEnvironment } from "./full-coverage.mjs";
 import {
   assertHostCapabilities,
-  captureCoverageGeneration,
   rerunVerificationUnderIdleSleepGuard,
   runWithStableGeneration,
 } from "./lib/verification.mjs";
@@ -18,9 +17,6 @@ import {
   clearFullVerificationReceipt,
   writeFullVerificationReceipt,
 } from "./verification-state.mjs";
-
-const FULL_COVERAGE_CONTEXT_ENV = "MBM_CHECK_FULL_COVERAGE_CONTEXT";
-const FULL_COVERAGE_CONTEXT_FILE = ".mbm-full-coverage-context.json";
 
 const guardedExitCode = await rerunVerificationUnderIdleSleepGuard();
 if (guardedExitCode !== null) process.exit(guardedExitCode);
@@ -34,20 +30,13 @@ const bundleTimeouts = readBundleTaskTimeouts(root, packageScripts);
 const serialFastTasks = new Set(SERIAL_FAST_CHECK_TASKS);
 const parallelFastTasks = new Set(FAST_CHECK_TASKS.filter((task) => !serialFastTasks.has(task)));
 let tasks;
-let coverageTaskNames;
 let fullCoverage = null;
 try {
   tasks = checkTasks(mode);
-  assertHostCapabilities(tasks);
-  coverageTaskNames = mode === "full" ? coverageTasksForPlan(tasks, packageScripts) : new Set();
-  if (mode === "full") {
-    clearFullVerificationReceipt(root);
-    fullCoverage = createFullCoverageContext(root, tasks, coverageTaskNames);
-  }
-  const verificationEnvironment = fullCoverage ? withoutFullCoverageEnvironment(process.env) : process.env;
-  const taskEnvironments = fullCoverage
-    ? createFullCoverageTaskEnvironments(fullCoverage, coverageTaskNames)
-    : null;
+  const verificationEnvironment = mode === "full" ? withoutFullCoverageEnvironment(process.env) : process.env;
+  if (mode === "full") clearFullVerificationReceipt(root);
+  assertHostCapabilities(tasks, { env: verificationEnvironment });
+  if (mode === "full") fullCoverage = createFullCoverageContext(root, coverageTasksForPlan(tasks, packageScripts));
   const verification = await runWithStableGeneration({
     label: `${mode} verification inputs`,
     captureGeneration: () => captureVerificationRunGeneration(root),
@@ -60,7 +49,8 @@ try {
       concurrency: checkConcurrency(process.env.MBM_CHECK_CONCURRENCY),
       parallelTaskNames: parallelFastTasks,
       packageScripts,
-      taskEnvironments,
+      taskEnvironments: fullCoverage?.taskEnvironments,
+      onTaskSuccess: fullCoverage?.onTaskSuccess,
       taskTimeouts: bundleTimeouts,
     }),
   });
@@ -72,61 +62,6 @@ try {
   process.exitCode = Number(error?.exitCode) || 1;
 } finally {
   fullCoverage?.dispose();
-}
-
-function createFullCoverageContext(projectRoot, planTasks, coverageTasks) {
-  const coverageIndex = planTasks.indexOf("coverage:test");
-  if (coverageIndex < 0) throw new Error("full verification plan has no coverage:test gate");
-  const directory = mkdtempSync(join(tmpdir(), "machine-bridge-full-coverage-"));
-  const contextPath = join(directory, FULL_COVERAGE_CONTEXT_FILE);
-  try {
-    writeFileSync(contextPath, `${JSON.stringify({
-      schema_version: "1.0.0",
-      producer_pid: process.pid,
-      coverage_dir: directory,
-      generation: captureCoverageGeneration(projectRoot),
-      completed_tasks: planTasks.slice(0, coverageIndex).filter((task) => coverageTasks.has(task)),
-    }, null, 2)}\n`, { encoding: "utf8", mode: 0o600, flag: "wx" });
-  } catch (error) {
-    rmSync(directory, { recursive: true, force: true, maxRetries: 8, retryDelay: 50 });
-    throw error;
-  }
-  let disposed = false;
-  return {
-    directory,
-    contextPath,
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      rmSync(directory, { recursive: true, force: true, maxRetries: 8, retryDelay: 50 });
-    },
-  };
-}
-
-function coverageTasksForPlan(planTasks, scripts) {
-  const coverageFixtures = new Set(COVERAGE_FIXTURE_TESTS);
-  return new Set(planTasks.filter((task) => directNodeTestFiles(task, scripts).some((file) => coverageFixtures.has(file))));
-}
-
-function createFullCoverageTaskEnvironments(fullCoverage, coverageTasks) {
-  const values = new Map();
-  for (const task of coverageTasks) {
-    values.set(task, { NODE_V8_COVERAGE: fullCoverage.directory });
-  }
-  values.set("coverage:test", {
-    NODE_V8_COVERAGE: fullCoverage.directory,
-    [FULL_COVERAGE_CONTEXT_ENV]: fullCoverage.contextPath,
-  });
-  return values;
-}
-
-function withoutFullCoverageEnvironment(environment) {
-  const clean = { ...environment };
-  for (const key of Object.keys(clean)) {
-    const upper = key.toUpperCase();
-    if (upper === "NODE_V8_COVERAGE" || upper === FULL_COVERAGE_CONTEXT_ENV) delete clean[key];
-  }
-  return clean;
 }
 
 function checkConcurrency(value) {

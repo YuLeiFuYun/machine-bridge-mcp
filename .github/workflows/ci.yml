@@ -57,8 +57,6 @@ jobs:
       - run: npm --version
       - run: npm ci
       - run: npm run check:full
-      - name: Verify local candidate acceptance
-        run: npm pack --ignore-scripts --silent --dry-run --json | node .github/scripts/verify-release-acceptance.mjs
 
   package-audit:
     runs-on: ubuntu-latest
@@ -77,10 +75,10 @@ jobs:
       - run: npm --version
       - run: npm ci
       - run: npm run privacy:history
-      - name: Verify local candidate acceptance
-        run: npm pack --ignore-scripts --silent --dry-run --json | node .github/scripts/verify-release-acceptance.mjs
-      - run: npm run install:test
-      - run: npm run consumer-security:test
+      - name: Verify local candidate acceptance and consumer security
+        run: npm run consumer-security:test -- --verify-acceptance
+      - name: Audit private Cloudflare lock independently
+        run: npm audit --prefix src/local/wrangler-toolchain --audit-level=high
       - run: npm audit --audit-level=high
       - run: npm audit --omit=dev --audit-level=high
       - run: npm audit signatures

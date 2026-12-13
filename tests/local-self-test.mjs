@@ -7,6 +7,7 @@ import { runExecutable } from "../src/local/process/shell-exec.mjs";
 import { currentProcessStartTimeMs, sampleProcessStartTimesAsync } from "../src/local/process/identity.mjs";
 import { acquireDaemonLockWithTakeover, inspectWorkspaceDaemon, stopWorkspaceServiceDaemon, workspaceDaemonOwnsPlatformAutostart } from "../src/local/transport/daemon-process.mjs";
 import { acquireRuntimeStartServiceLock, assertNoActiveJobsForUninstall, cleanupRuntimeStartFailure, installAutostartBestEffort, isIdempotentDaemonOnlyStart, runtimeStartRequiresMachineServiceLock, isSupportedNodeVersion, isSupportedNpmVersion, npmVersionCommand, parseArgs, resolvePolicy, validateCommandOptions, validateLoggingOptions, validatePositionals, workerHealthUserReason } from "../src/local/cli/cli.mjs";
+import { findSemanticCalls, getSemanticImports, parseAst } from "./architecture/semantic-analyzer.mjs";
 import { runtimeSelfTest } from "./runtime-self-test.mjs";
 import { runFixtureChild, stopFixtureChild, waitForFixtureExit, waitForFixtureReady } from "./fixtures/child-fixture.mjs";
 import { classifyOperationalError, formatFields, sanitizeLogText } from "../src/local/core/log.mjs";
@@ -1557,13 +1558,11 @@ async function ciBootstrapSelfTest() {
   if (workflow.includes("> sbom.json") || !workflow.includes('> "$RUNNER_TEMP/sbom.json"')) {
     throw new Error("CI SBOM output must stay outside the repository publication surface");
   }
-  const installSmokeCount = lines.filter((line) => line.includes("npm run install:test")).length;
-  if (installSmokeCount !== 2) {
-    throw new Error("CI must exercise the documented global installation in package-audit and the cross-platform job");
-  }
-  const consumerSecurityCount = lines.filter((line) => line.includes("npm run consumer-security:test")).length;
-  if (consumerSecurityCount !== 1) {
-    throw new Error("CI package audit must verify the final installed consumer dependency tree exactly once");
+  const { FULL_CHECK_TASKS } = await import("../scripts/check-plan.mjs");
+  const { verifyCiJobs } = await import("../.github/scripts/workflow-policy-contract.mjs");
+  verifyCiJobs(workflow);
+  if (FULL_CHECK_TASKS.filter((task) => task === "install:test").length !== 1) {
+    throw new Error("Ubuntu full must exercise the documented global installation exactly once");
   }
   const installSmoke = await readFile(new URL("./install-smoke-test.mjs", import.meta.url), "utf8");
   for (const required of ["process.env.npm_execpath", "packOfflineProductionClosure", '"--offline"', '"--global"', "assertInstalledDefaultStartup", "ensureWorkerDeployment", "startup-probe-worker-deployment"]) {
@@ -1619,9 +1618,70 @@ async function shellSelfTest() {
   }
 }
 
+// Require live value imports and actual calls, not names in comments or unrelated modules.
+function assertWorkerProtocolWiring(modules) {
+  const ast = (name) => parseAst(modules[name], name);
+  const entry = ast("index.ts");
+  const http = ast("mcp/http-request.ts");
+  const controller = ast("mcp/controller.ts");
+  function callLines(tree, specifier, name) {
+    const binding = getSemanticImports(tree).find((item) => item.kind === "import" && item.specifier === specifier)
+      ?.bindings.find((item) => !item.isType && item.imported === name);
+    const calls = binding && findSemanticCalls(tree, { callee: binding.local });
+    if (!calls?.length) throw new Error(`Worker lost runtime boundary: ${specifier} / ${name}`);
+    return calls.map((call) => call.line);
+  }
+
+  callLines(entry, "./core/websocket-protocol.ts", "closeWebSocketQuietly");
+  callLines(entry, "./room/hosted-tool.ts", "callHostedTool");
+  const [authorize] = callLines(entry, "./mcp/access.ts", "authorizeMcpRequest");
+  const [delegate] = callLines(entry, "./mcp/http-request.ts", "handleAuthorizedMcpRequest");
+  const [parse] = callLines(http, "../core/http.ts", "parseJsonRequest");
+  const [response] = callLines(http, "./jsonrpc.ts", "isJsonRpcResponse");
+  const [request] = callLines(http, "./jsonrpc.ts", "isJsonRpcRequest");
+  const [validate] = callLines(http, "./http-contract.ts", "validateHttpRequest");
+  const dispatch = findSemanticCalls(http, { callee: "controller.handleRequest" }).map((call) => call.line).sort((a, b) => a - b);
+  if (!(authorize < delegate && parse < response && response < request && dispatch.length === 2
+      && request < dispatch[0] && dispatch[0] < validate && validate < dispatch[1])) {
+    throw new Error("Worker must authorize before delegation and validate JSON-RPC before Gemini/native protocol dispatch");
+  }
+  callLines(controller, "./jsonrpc.ts", "isMcpRequestId");
+  callLines(controller, "./tool-call-dispatch.ts", "dispatchWorkerToolCall");
+
+  // A rejected route must still reach BridgeRoom's HttpError catch. Token exchange
+  // runs inside the awaited authority-mutation wrapper, not directly in the handler.
+  const room = entry.program.body.find((node) => node.declaration?.id?.name === "BridgeRoom")?.declaration;
+  const handler = room?.body.body.find((node) => node.key?.name === "handleRequest");
+  const guarded = handler?.body.body.find((node) => node.type === "TryStatement" && node.handler)?.block;
+  if (!guarded) throw new Error("Worker HTTP request error boundary is missing");
+  const awaited = new Set();
+  const pending = [guarded];
+  while (pending.length) {
+    const node = pending.pop();
+    if (node.type === "BlockStatement") pending.push(...node.body);
+    if (node.type === "IfStatement") {
+      pending.push(node.consequent);
+      if (node.alternate) pending.push(node.alternate);
+    }
+    if (node.type !== "ReturnStatement" || node.argument?.type !== "AwaitExpression") continue;
+    const outer = node.argument.argument;
+    const call = outer.callee?.property?.name === "afterAuthorityMutation" ? outer.arguments[0] : outer;
+    if (call?.type === "CallExpression") awaited.add(call.loc.start.line);
+  }
+  for (const name of ["registerClient", "authorizeGet", "authorizeSubmit", "exchangeToken",
+    "acceptDaemonWebSocket", "acceptDaemonHttp", "handleMcp"]) {
+    const calls = findSemanticCalls(guarded, { memberProperty: name });
+    if (!calls.length || calls.some((call) => !awaited.has(call.line))) throw new Error(`Worker route must be awaited inside try: ${name}`);
+  }
+}
+
 async function workerSourceSelfTest() {
-  const source = await readFile(new URL("../src/worker/index.ts", import.meta.url), "utf8");
-  const workerModules = await Promise.all([
+  const modules = Object.fromEntries(await Promise.all([
+    "index.ts",
+    "mcp/http-request.ts",
+    "mcp/tool-call-dispatch.ts",
+    "mcp/tool-catalog.ts",
+    "room/hosted-tool.ts",
     "daemon/pending-calls.ts",
     "core/policy.ts",
     "core/errors.ts",
@@ -1646,21 +1706,9 @@ async function workerSourceSelfTest() {
     "mcp/response-proxy.ts",
     "room/server-info.ts",
     "core/websocket-protocol.ts",
-  ].map((name) => readFile(new URL(`../src/worker/${name}`, import.meta.url), "utf8")));
-  const combinedSource = [source, ...workerModules].join("\n");
-  for (const module of ["mcp/jsonrpc", "core/websocket-protocol"]) {
-    if (!source.includes(`./${module}.ts`)) throw new Error(`Worker index lost protocol boundary module: ${module}`);
-  }
-  const unawaitedAsyncRoutes = [
-    "return this.oauth.registerClient(request);",
-    "return this.oauth.authorizeSubmit(request, base);",
-    "return this.oauth.exchangeToken(request, base);",
-    "return this.acceptDaemonWebSocket(request);",
-    "return this.handleMcp(request, base);",
-  ].filter(snippet => source.includes(snippet));
-  if (unawaitedAsyncRoutes.length) {
-    throw new Error(`Worker async routes must be awaited so HttpError is caught: ${unawaitedAsyncRoutes.join(", ")}`);
-  }
+  ].map(async (name) => [name, await readFile(new URL(`../src/worker/${name}`, import.meta.url), "utf8")])));
+  assertWorkerProtocolWiring(modules);
+  const combinedSource = Object.values(modules).join("\n");
   if (combinedSource.includes("storage.put(writes)")) {
     throw new Error("Worker OAuth/authority persistence returned to the deployment-incompatible bulk-write path");
   }
@@ -1673,6 +1721,7 @@ async function workerSourceSelfTest() {
     "OAUTH_BODY_LIMIT_BYTES",
     "PendingCallRegistry",
     "isJsonRpcId(candidate.id)",
+    "isMcpRequestId(candidate.id)",
     "pruneRecordByExpiry(oauthStore.tokens, MAX_ACCESS_TOKENS)",
     "pruneRecordByExpiry(refreshStore.tokens, MAX_REFRESH_TOKENS)",
     "OAuth store persistence failed",

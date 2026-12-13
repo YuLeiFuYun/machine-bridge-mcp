@@ -285,7 +285,7 @@ Major groups include:
 ```sh
 npm ci
 npm run check:quick      # small developer feedback loop
-npm run check:fast       # quiet-success release gate; set MBM_CHECK_VERBOSE=1 only for live child logs
+npm run check:fast       # optional preflight; set MBM_CHECK_VERBOSE=1 only for live child logs
 npm run check            # complete suite, equivalent to check:full
 npm run worker:dry-run
 npm audit --audit-level=high
@@ -299,34 +299,9 @@ Detailed test design and engineering invariants are source-repository maintenanc
 
 ## Release boundary
 
-Version 3 and later use a mandatory prerelease and soak path. Package work starts as `dev`, `beta`, or `rc`; it does not claim the stable version while candidate testing is still underway.
+For version 3 and later, package changes start as `dev`, `beta` or `rc`. Only a successful frozen-tree `check:full` supplies the candidate verification receipt. It does not replace disposable installation, live activation, the deployed OAuth canary or acceptance.
 
-```sh
-npm run release:candidate
-# The coding agent rechecks source/package identity and disposable installability before live activation:
-node scripts/start-release-candidate.mjs --install-only
-# Repository automation then runs the exact persistent activation command without another conversational approval:
-npm run release:candidate:activate -- --allow-worker-deploy
-# Activation requires device-authenticated relay readiness. One explicit authentication rejection may
-# redeploy the same Worker once with the unchanged selected identity; it never rotates credentials.
-# The login service is accepted only after a committed machine owner and the matching daemon
-# publish the post-authentication, post-relay-probe readiness checkpoint.
-# After the coding agent verifies the live Worker/daemon and records acceptance,
-# GitHub source publication proceeds automatically once release-integrity gates pass:
-npm run prerelease:release
-# npm publication is the sole explicit authorization boundary:
-npm run prerelease:publish -- --owner-confirm
-# Registry-verified installation/activation then proceeds automatically:
-npm run prerelease:install -- --allow-worker-deploy
-```
-
-The full release gate starts with a real source-tree SBOM check. The GitHub and npm publication commands also rebuild ignored `node_modules` from the committed lockfile through the integrity-pinned hardened npm before their release verification, so publication does not rely on a stale ambient dependency tree.
-
-Formal soak begins only after the exact published prerelease is installed and activated. Minimum soak is seven days for a major release, three days for a minor release, and one day for a patch. Every blocking fix creates a new prerelease and restarts the clock.
-
-Stable promotion must retain the soaked package's functional digest. After the owner reports successful soak, the agent records the soak result and prepares and verifies the stable candidate. Final GitHub tag/Release publication uses `npm run release` automatically once its gates pass; npm stable publication is the sole separately authorized operation and uses `npm run stable:publish -- --owner-confirm`.
-
-Detailed release-governance instructions are source-repository maintenance material; the installed package retains only the release helpers required by the supported release and activation workflows.
+The [release procedure](https://github.com/YuLeiFuYun/machine-bridge-mcp/blob/main/docs/RELEASING.md) owns the commands and recovery steps. GitHub source publication, separately authorized npm publication, installation and soak are distinct stages. Formal soak begins only after the exact published prerelease is installed and activated. Stable promotion requires owner-confirmed soak and unchanged functional content; a blocking fix restarts the clock.
 
 ## Documentation
 

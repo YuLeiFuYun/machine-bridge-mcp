@@ -11,6 +11,7 @@ import { ResourceCoordinator } from "../src/local/process/resource-admission.mjs
 import { resourceProjectHash } from "../src/local/process/resource-command-profile.mjs";
 import { captureProcessTreeOwnership } from "../src/local/process/tree-snapshot.mjs";
 import { readBoundedRegularFileWithInfoSync } from "../src/local/core/secure-file.mjs";
+import { testStdioPressure, testStdioDelivery } from "./stdio-delivery-cases.mjs";
 import { createBoundedStdioWriter } from "../src/local/cli/stdio.mjs";
 import serverMetadata from "../src/shared/server-metadata.json" with { type: "json" };
 
@@ -18,6 +19,8 @@ const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const MANAGED_JOB_SETTLEMENT_WAIT_MS = 5 * 60_000;
 const PROCESS_TOOL_RESPONSE_WAIT_MS = 20_000;
 const TOOL_SCHEMA_GENERATION = Number(serverMetadata.toolSchemaGeneration);
+await testStdioPressure();
+await testStdioDelivery();
 const temp = await mkdtemp(join(tmpdir(), "mbm-stdio-test-"));
 const workspace = join(temp, "workspace");
 const stateDir = join(temp, "state");
@@ -636,9 +639,10 @@ try {
   send({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "run_process", arguments: { argv: [process.execPath, "-e", "setTimeout(() => {}, 30000)"], timeout_seconds: 60 } } });
   await new Promise((resolvePromise) => { setTimeout(resolvePromise, 100); });
   send({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: 7, reason: "test" } });
-  const cancelled = await responseFor(7, 10_000);
-  assert(cancelled.result?.isError === true, "cancelled process did not return a tool error");
-  assert(JSON.stringify(cancelled.result).includes("cancelled"), "cancelled process returned the wrong error");
+  for (const badId of [0.25, null, false]) {
+    send({ jsonrpc: "2.0", id: badId, method: "server/discover", params: {} });
+    assert((await responseFor(null)).error?.code === -32600, "stdio accepted a non-string, non-integer ID");
+  }
 
   send({ jsonrpc: "2.0", id: 8, method: "server/discover", params: {} });
   const discoveryAfterCancellation = await responseFor(8);
@@ -659,50 +663,53 @@ try {
   send({ jsonrpc: "2.0", id: 691, method: "tools/call", params: { name: "read_job", arguments: { job_id: stagedJobId } } });
   const stagedRead = await responseFor(691);
   assert(stagedRead.result?.structuredContent?.status === "staged", "read_job did not report staged status");
+  const taskMeta = {
+    ...currentMeta,
+    "io.modelcontextprotocol/clientCapabilities": { extensions: { "io.modelcontextprotocol/tasks": {} } },
+  };
+  const requestTask = async (id, method, params, _meta = taskMeta) => {
+    send({ jsonrpc: "2.0", id, method, params: { ...params, _meta } });
+    return responseFor(id);
+  };
+  for (const method of ["tasks/get", "tasks/cancel", "tasks/update"]) {
+    const staged = await requestTask(6911, method, { taskId: stagedJobId, inputResponses: {} });
+    assert(staged.error?.code === -32602, "staged plans must not be exposed or cancelled as running tasks");
+  }
   send({ jsonrpc: "2.0", id: 692, method: "tools/call", params: { name: "cancel_job", arguments: { job_id: stagedJobId } } });
   const stagedCancelled = await responseFor(692);
   assert(stagedCancelled.result?.structuredContent?.status === "cancelled_before_start" && stagedCancelled.result?.structuredContent?.execution_started === false, "cancel_job did not cancel the staged plan without execution");
 
-  for (const [id, method] of [[693, "tasks/list"], [694, "tasks/get"], [6941, "tasks/result"], [6942, "tasks/cancel"], [6943, "tasks/update"]]) {
-    send({ jsonrpc: "2.0", id, method, params: {} });
-    const response = await responseFor(id);
-    assert(response.error?.code === -32601, `local stdio unexpectedly advertised or handled the unnegotiated task extension method ${method}`);
+  for (const method of ["tasks/list", "tasks/result"]) {
+    for (const capability of [currentMeta, taskMeta]) {
+      const reply = await requestTask(693, method, { taskId: stagedJobId }, capability);
+      assert(reply.error?.code === -32601, "stdio still exposes a retired method: " + method);
+    }
   }
-
-  // When tasks extension is negotiated via clientCapabilities in _meta:
-  send({
-    jsonrpc: "2.0", id: 6944, method: "tasks/list",
-    params: {
-      _meta: {
-        ...currentMeta,
-        "io.modelcontextprotocol/clientCapabilities": {
-          extensions: { "io.modelcontextprotocol/tasks": {} },
-        },
-      },
-    },
-  });
-  const negotiatedTasks = await responseFor(6944);
-  assert(Array.isArray(negotiatedTasks.result?.tasks), "negotiated tasks/list did not return tasks array");
-
-  const taskMeta = {
-    ...currentMeta,
-    "io.modelcontextprotocol/clientCapabilities": {
-      extensions: { "io.modelcontextprotocol/tasks": {} },
-    },
-  };
-  for (const [id, method, params, code] of [
-    [6945, "tasks/get", { taskId: `job_${"f".repeat(32)}` }, -32000],
-    [6946, "tasks/cancel", { taskId: `job_${"f".repeat(32)}` }, -32000],
-    [6947, "tasks/update", { taskId: `job_${"f".repeat(32)}` }, -32000],
+  for (const method of ["tasks/get", "tasks/cancel", "tasks/update", "subscriptions/listen"]) {
+    const response = await requestTask(694, method, { notifications: { taskIds: [stagedJobId] } }, currentMeta);
+    assert(response.error?.code === -32021 && response.error.data?.requiredCapabilities?.extensions?.["io.modelcontextprotocol/tasks"],
+      "missing task capability was not reported: " + method);
+  }
+  for (const [method, params] of [
+    ["tasks/get", { task_id: stagedJobId }], ["tasks/get", { taskId: [stagedJobId] }],
+    ["tasks/update", { taskId: stagedJobId }], ["tasks/update", { taskId: stagedJobId, input_responses: {} }],
+    ["tasks/update", { taskId: stagedJobId, inputResponses: [] }],
+    ["subscriptions/listen", { notifications: { taskIds: ["invalid"] } }],
+    ...["tasks/get", "tasks/cancel", "tasks/update"].map((method) => [method, { taskId: "job_" + "f".repeat(32), inputResponses: {} }]),
   ]) {
-    send({ jsonrpc: "2.0", id, method, params: { ...params, _meta: taskMeta } });
-    const response = await responseFor(id);
-    assert(response.error?.code === code, `${method} with an unknown task did not return JSON-RPC error ${code}: ${JSON.stringify(response)}`);
+    const reply = await requestTask(6941, method, params);
+    assert(reply.error?.code === -32602, method + " did not reject an invalid or absent task");
   }
-  send({ jsonrpc: "2.0", id: 6948, method: "tasks/result", params: { taskId: stagedJobId, _meta: taskMeta } });
-  const cancelledTaskResult = await responseFor(6948);
-  assert(cancelledTaskResult.error?.code === -32800,
-    `tasks/result for a cancelled task did not return JSON-RPC error -32800: ${JSON.stringify(cancelledTaskResult)}`);
+  for (const method of ["tasks/update", "tasks/cancel"]) {
+    const ack = await requestTask(6942, method, { taskId: stagedJobId,
+      ...(method === "tasks/update" ? { inputResponses: { obsolete: { response: "ignored" } } } : {}) });
+    assert(ack.result?.resultType === "complete" && Object.keys(ack.result).every((key) => ["resultType", "_meta"].includes(key)),
+      method + " did not return an empty acknowledgement");
+  }
+  const cancelledTask = await requestTask(6943, "tasks/get", { taskId: stagedJobId });
+  assert(cancelledTask.result?.status === "cancelled" && !("result" in cancelledTask.result),
+    "tasks/get must obtain cancellation from the retained job");
+  assert(!responses.some((item) => item.id === 7), "cancelled tool returned a late response");
 
   await writeFile(join(workspace, "AGENTS.md"), "Project prompt sentinel: preserve semantic indentation.\n", "utf8");
   await writeFile(join(workspace, "review.txt"), "baseline\n", "utf8");
@@ -746,6 +753,15 @@ try {
   const unsupportedRead = await responseFor(6991);
   assert(unsupportedRead.error?.code === -32602 && unsupportedRead.result === undefined,
     `resources/read returned a success envelope for an unsupported URI: ${JSON.stringify(unsupportedRead)}`);
+
+  send({ jsonrpc: "2.0", id: 6992, method: "resources/templates/list", params: {} });
+  const templateList = await responseFor(6992);
+  for (const record of [promptsListed, resourcesListed, resourceRead, helpRead, templateList]) {
+    assert(record.result?.resultType === "complete" && record.result.cacheScope === "private" && record.result.ttlMs === 0,
+      "stdio cache policy is missing from a complete result");
+  }
+  send({ jsonrpc: "2.0", id: 6993, method: "resources/read", params: { uri: "machine-bridge://sdk/tools.d.ts" } });
+  assertSdkMatches((await responseFor(6993)).result, modernTools.result.tools, true);
 
   const detachedMarker = join(workspace, "detached-job-marker.txt");
   const detachedCleanup = join(workspace, "detached-job-cleanup.txt");
@@ -868,7 +884,7 @@ try {
       "legacy progressive flag was not rejected with migration guidance");
     let catalogStderr = "";
     const catalogChild = spawn(process.execPath, [join(root, "bin", "machine-mcp.mjs"), "stdio",
-      "--workspace", workspace, "--state-dir", stateDir, "--all-tools"], {
+      "--workspace", workspace, "--state-dir", stateDir, "--profile", "review", "--all-tools"], {
       cwd: root, env: { ...childEnvironment, MBM_PROGRESSIVE_TOOLS: "1" }, stdio: ["pipe", "pipe", "pipe"],
     });
     catalogChild.stderr.on("data", (chunk) => { catalogStderr = appendBounded(catalogStderr, chunk); });
@@ -889,6 +905,10 @@ try {
       const before = await request(201, "tools/list");
       assert(before.result.tools.length > 9 && before.result.tools.some((t) => t.name === "list_files"),
         "stable catalog withheld tools until a resolver call");
+      const sdk = await request(205, "resources/read", { uri: "machine-bridge://sdk/tools.d.ts" });
+      assertSdkMatches(sdk.result, before.result.tools, false);
+      const unavailable = await request(206, "tools/call", { name: "exec_command", arguments: {} });
+      assert(unavailable.error?.code === -32602, "unavailable tool was not rejected before validation");
       const discovery = await request(200, "server/discover");
       assert(discovery.result.capabilities.tools.listChanged === false, "static catalog advertised per-session changes");
       const subscription = await request(2001, "subscriptions/listen", { notifications: { toolsListChanged: true } });
@@ -916,6 +936,16 @@ try {
   if (child.exitCode === null) child.kill("SIGKILL");
   rl.close();
   await rm(temp, { recursive: true, force: true }).catch(() => {});
+}
+
+function assertSdkMatches(result, tools, isFull) {
+  const source = result?.contents?.[0]?.text || "";
+  const names = [...source.matchAll(/\bfunction\s+(\w+)\(/g)].map((match) => match[1]);
+  const projected = new Set(names);
+  assert(projected.size === names.length && projected.has("exec_command") === isFull && projected.has("server_info")
+    && JSON.stringify(names.sort()) === JSON.stringify(tools.map((tool) => tool.name).sort()),
+  "visible SDK and policy catalog differ");
+  assert(result.ttlMs === 0 && result.cacheScope === "private", "SDK cache shared across authorities");
 }
 
 function send(value) {

@@ -11,7 +11,7 @@ import { GitService } from "../src/local/git/git-service.mjs";
 import { diagnoseRuntime, RUNTIME_DIAGNOSTIC_PROCESS_TIMEOUT_MS } from "../src/local/runtime/runtime-diagnostics.mjs";
 import { resolveRuntimeNodeExecutable } from "../src/local/core/runtime-node.mjs";
 import { DOCTOR_RUNTIME_SCOPE, doctorRuntimeCheckProjection } from "../src/local/runtime/runtime-projections.mjs";
-import { classifySystemRouteInterface, inspectSystemNetworkRoute, systemNetworkRouteCheck } from "../src/local/transport/stdio-task-projection.mjs";
+import { classifySystemRouteInterface, inspectSystemNetworkRoute, systemNetworkRouteCheck } from "../src/local/transport/system-network-route.mjs";
 import { resolveTaskCapabilities, sessionBootstrap } from "../src/local/runtime/runtime-diagnostics.mjs";
 import { projectApplicationCapabilities } from "../src/local/automation/app-macos-jxa.mjs";
 import { policyProfile } from "../src/local/core/policy.mjs";
