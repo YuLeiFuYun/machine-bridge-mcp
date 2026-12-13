@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { createConnection } from "node:net";
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -559,8 +559,8 @@ function controlledGuardSpawn() {
   };
 }
 
-// Run the shipped entrypoint without the source runner. Instrument only its
-// shutdown timer, so host speed cannot determine whether the timer leaked.
+// Run the shipped entrypoint without the source runner. Observe real child close
+// before directory removal; instrument the shutdown timer to avoid a timing race.
 async function checkInstalledShutdown() {
   const fixture = join(root, "installed");
   await mkdir(join(fixture, "scripts"), { recursive: true });
@@ -571,6 +571,11 @@ async function checkInstalledShutdown() {
     import { createInterface } from "node:readline";
     for await (const line of createInterface({ input: process.stdin })) {
       const { id } = JSON.parse(line);
+      if (process.env.SCENARIO === "bad-output") {
+        console.log("synthetic non-JSON stdout");
+        break;
+      }
+      if (process.env.SCENARIO === "early-exit") break;
       const result = {
         resultType: "complete", isError: false,
         _meta: { "io.modelcontextprotocol/serverInfo": { name: "machine-bridge-mcp" } },
@@ -578,28 +583,64 @@ async function checkInstalledShutdown() {
       };
       console.log(JSON.stringify({ id, result }));
     }
-    if (process.env.STALL === "1") setInterval(() => {}, 1000);
+    process.stdin.destroy();
+    if (process.env.SCENARIO === "bad-trailer") console.log("synthetic non-JSON stdout");
+    if (process.env.SCENARIO === "stall" || process.env.SCENARIO === "cleanup-failure") setInterval(() => {}, 1000);
   `);
   await writeFile(join(fixture, "monitor.mjs"), `
+    import childProcess from "node:child_process";
+    import fs from "node:fs/promises";
+    import { syncBuiltinESMExports } from "node:module";
+    const spawn = childProcess.spawn;
+    const rm = fs.rm;
+    const stall = process.env.SCENARIO === "stall" || process.env.SCENARIO === "cleanup-failure";
+    let closed = false;
+    childProcess.spawn = (...args) => {
+      const child = spawn(...args);
+      child.once("close", () => { closed = true; });
+      return child;
+    };
+    fs.rm = async (...args) => {
+      if (!closed) throw new Error("temporary removal entered before child close");
+      await rm(...args);
+      if (process.env.SCENARIO === "cleanup-failure") throw new Error("synthetic cleanup failure");
+    };
+    syncBuiltinESMExports();
     const schedule = globalThis.setTimeout;
     let seen = false;
     globalThis.setTimeout = (callback, delay, ...args) => {
       if (delay !== 10_000) return schedule(callback, delay, ...args);
       seen = true;
       return schedule(() => {
-        if (process.env.STALL !== "1") throw new Error("shutdown timer leaked");
+        if (!stall) throw new Error("shutdown timer leaked");
         callback();
-      }, process.env.STALL === "1" ? 0 : delay);
+      }, stall ? 0 : delay);
     };
-    process.on("exit", () => { if (!seen) process.exitCode = 9; });
-  `);
-  for (const STALL of ["0", "1"]) {
-    const run = spawnSync(process.execPath, ["--import", "./monitor.mjs", "scripts/test-entry.mjs"], {
-      cwd: fixture, env: { ...process.env, STALL }, timeout: 30_000, encoding: "utf8", windowsHide: true,
+    process.on("exit", () => {
+      if (!closed || ((stall || process.env.SCENARIO === "normal" || process.env.SCENARIO === "bad-trailer") && !seen)) {
+        process.exitCode = 9;
+      }
     });
-    assert.equal(run.status, Number(STALL), run.stderr || String(run.error));
-    if (STALL === "1") assert.match(run.stderr, /"code":"timeout"/);
+  `);
+  const temp = join(fixture, "temp");
+  await mkdir(temp);
+  for (const [scenario, error] of [
+    ["normal", null],
+    ["stall", /"code":"timeout"/],
+    ["cleanup-failure", /"code":"timeout".*cleanup failed: synthetic cleanup failure/],
+    ["bad-output", /emitted non-JSON stdout/],
+    ["bad-trailer", /emitted non-JSON stdout/],
+    ["early-exit", /closed before the response/],
+  ]) {
+    const run = spawnSync(process.execPath, ["--import", "./monitor.mjs", "scripts/test-entry.mjs"], {
+      cwd: fixture,
+      env: { ...process.env, TMPDIR: temp, TMP: temp, TEMP: temp, SCENARIO: scenario },
+      timeout: 30_000, encoding: "utf8", windowsHide: true,
+    });
+    assert.equal(run.status, error ? 1 : 0, scenario + ": " + (run.stderr || String(run.error)));
+    if (error) assert.match(run.stderr, error);
     else assert.match(run.stdout, /installed package smoke passed/);
+    assert.deepEqual(await readdir(temp), [], scenario + ": smoke files were retained");
   }
 }
 

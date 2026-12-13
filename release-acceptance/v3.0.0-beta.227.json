@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "result": "passed",
+  "confirmation": "owner-activated-agent-verified-persistent-candidate",
+  "package_name": "machine-bridge-mcp",
+  "package_version": "3.0.0-beta.227",
+  "filename": "machine-bridge-mcp-3.0.0-beta.227.tgz",
+  "shasum": "902468d5666320d432982d108dae3b174f665770",
+  "integrity": "sha512-Zb3si6KIdlOpFFTiP60/1QJdOx/qSKpLLdUTMaAWUJL++7Xoy4VvdnmJly8vXs1+iZrswJFoChhava3nMyPAcw==",
+  "accepted_at": "2026-12-13T15:39:20.159Z",
+  "package_content_sha256": "164c7baf789b7da29143866c3887bf2fc203958f5eb1dc8c3152f24e0386bf80",
+  "promotion_content_sha256": "23259cd16c1801a68eba8b26180efd9d4bf029ca75ff22de22592e0f3f419c13"
+}

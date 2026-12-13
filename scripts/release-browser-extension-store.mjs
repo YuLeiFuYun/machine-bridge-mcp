@@ -83,7 +83,7 @@ function replaceStableFile(destination, relativePath, bytes) {
     const opened = openRegularFileSync(
       temporary,
       Number(fsConstants.O_WRONLY) | Number(fsConstants.O_CREAT) | Number(fsConstants.O_EXCL),
-      { label: "stable browser extension staging file", mode: 0o600, chmod: 0o600, rejectMultipleLinks: true },
+      { label: "stable browser extension staging file", chmod: 0o600, rejectMultipleLinks: true },
     );
     fd = opened.fd;
     let offset = 0;

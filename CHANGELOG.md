@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.0.0-beta.227 - 2026-12-13
+
+- Await stdio child closure before removing installed-smoke directories, including on Windows after forced shutdown. Keep the smoke failure visible if cleanup also fails.
+- Make regular-file creation owner-only at open, independent of the process umask. Preserve existing descriptor, path identity and link checks.
+
 ## 3.0.0-beta.226 - 2026-12-13
 
 - Separate business completion, cleanup, delivery and cancellation. Preserve per-step dispatch and cleanup evidence, reject unsupported retained plan versions, confirm prior child settlement before recovery cleanup, and check isolated worktree identity. Keep legacy V1 and terminal records readable.

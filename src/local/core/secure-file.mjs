@@ -4,14 +4,12 @@ import { filesystemIdentity, sameFilesystemIdentity } from "./filesystem-identit
 const MULTIPLE_LINK_RETRY_BUFFER = new Int32Array(new SharedArrayBuffer(4));
 
 export function openRegularFileSync(file, flags, options = {}) {
-  const mode = Number.isInteger(options.mode) ? options.mode : undefined;
   const label = String(options.label || "path");
   const safetyFlags = Number(fsConstants.O_NOFOLLOW || 0) | Number(fsConstants.O_NONBLOCK || 0);
   let fd;
   try {
-    fd = mode === undefined
-      ? openSync(file, Number(flags) | safetyFlags)
-      : openSync(file, Number(flags) | safetyFlags, mode);
+    // The mode is ignored on existing files. Any creation is owner-only at open.
+    fd = openSync(file, Number(flags) | safetyFlags, 0o600);
   } catch (error) {
     if (error?.code === "ELOOP") throw new Error(`${label} must not be a symbolic link`, { cause: error });
     throw error;

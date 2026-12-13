@@ -130,7 +130,7 @@ Policy evaluation, operation risk/reversibility, errors, timing, exclusive files
 | `src/local/core/patch.mjs` | 360 | no | 4 |
 | `src/local/core/policy.mjs` | 309 | yes | 25 |
 | `src/local/core/runtime-node.mjs` | 144 | no | 4 |
-| `src/local/core/secure-file.mjs` | 184 | no | 11 |
+| `src/local/core/secure-file.mjs` | 182 | no | 11 |
 | `src/local/core/timing.mjs` | 47 | yes | 5 |
 | `src/local/core/tool-result.mjs` | 56 | yes | 2 |
 | `src/local/core/trusted-executable.mjs` | 86 | no | 4 |
