@@ -245,9 +245,28 @@ export async function runDaemonAndTaskScenarios(context, authState) {
   "removed Last-Event-ID replay marker did not return bounded current-version upgrade guidance");
   assert(!replayMarkerMessages.stop().includes("tool_call"), "removed Last-Event-ID replay marker reached the daemon");
 
-  const removedPing = await currentMcpCall(base, ownerAccessToken, 9103, "ping", {});
-  assert(removedPing.response.status === 200 && removedPing.body.error?.code === -32601,
-    "current HTTP retained removed ping semantics");
+  // Native Streamable HTTP distinguishes unknown RPCs from legacy endpoint 404s.
+  const protocolMessages = captureWsMessageTypes(candidateDaemon);
+  for (const [id, method] of [[9103, "ping"], [9192, "tasks/list"]]) {
+    const unknown = await currentMcpCall(base, ownerAccessToken, id, method, {});
+    assert(unknown.response.status === 404 && unknown.body.jsonrpc === "2.0" && unknown.body.id === id
+      && unknown.body.error?.code === -32601 && !Object.hasOwn(unknown.body, "result"),
+    `native HTTP did not return a correlated Method not found error for ${method}`);
+  }
+  const taskId = "job_" + "a".repeat(32);
+  const undeclared = await fetchJson(`${base}/mcp`, {
+    method: "POST",
+    headers: currentMcpHeaders(ownerAccessToken, "tasks/get", taskId),
+    body: JSON.stringify(currentMcpRequest(9193, "tasks/get", { taskId })),
+  });
+  assert(undeclared.response.status === 400 && undeclared.body.id === 9193 && undeclared.body.error?.code === -32021
+    && Object.hasOwn(undeclared.body.error?.data?.requiredCapabilities?.extensions ?? {}, "io.modelcontextprotocol/tasks"),
+  "native tasks/get did not identify the required client extension before task lookup");
+  const prompts = await currentMcpCall(base, ownerAccessToken, 9194, "prompts/list", {});
+  assert(prompts.response.status === 200 && prompts.body.result?.resultType === "complete"
+    && Array.isArray(prompts.body.result.prompts) && prompts.body.result.cacheScope === "private" && prompts.body.result.ttlMs === 0,
+  "native prompts/list lost its private non-reusable cache contract");
+  assert(!protocolMessages.stop().some((type) => type === "tool_call"), "protocol checks reached the daemon");
 
   const invalidSubscription = await currentMcpCall(base, ownerAccessToken, 9111, "subscriptions/listen", {});
   assert(invalidSubscription.response.status === 400 && invalidSubscription.body.error?.code === -32602,
@@ -262,11 +281,14 @@ export async function runDaemonAndTaskScenarios(context, authState) {
     })),
     signal: subscriptionAbort.signal,
   });
+  if (subscriptionResponse.status !== 200 || !subscriptionResponse.headers.get("content-type")?.startsWith("text/event-stream")) {
+    const failure = await subscriptionResponse.json().catch(() => null);
+    const code = failure?.error?.code ?? failure?.error;
+    const reason = typeof code === "number" || (typeof code === "string" && /^[a-z_]{1,48}$/.test(code)) ? code : "unknown";
+    throw new Error(`current HTTP subscription did not use its request-scoped SSE response (HTTP ${subscriptionResponse.status}, ${reason})`);
+  }
   const subscriptionReader = subscriptionResponse.body.getReader();
   const subscriptionMessages = await readSseJsonMessages(subscriptionReader, 2);
-  assert(subscriptionResponse.status === 200
-      && subscriptionResponse.headers.get("content-type")?.startsWith("text/event-stream"),
-  "current HTTP subscription did not use its request-scoped SSE response");
   assert(subscriptionMessages.length === 2
       && subscriptionMessages[0].method === "notifications/subscriptions/acknowledged"
       && subscriptionMessages[0].params?.notifications?.toolsListChanged === true,
@@ -359,7 +381,8 @@ export async function runDaemonAndTaskScenarios(context, authState) {
   assert(remoteReadProcess?.inputSchema?.properties?.wait_ms?.maximum === 1000
     && remoteReadProcess?.inputSchema?.properties?.wait_ms?.default === 1000
     && remoteReadProcessDescription.includes("paced follow-up")
-    && remoteReadProcessDescription.includes("wait_ms=0")
+    && remoteReadProcess.inputSchema.properties.wait_ms.minimum === 0
+    && remoteReadProcessDescription.includes("0 requests an immediate checkpoint")
     && remoteReadProcessDescription.includes("same MCP call")
     && remoteReadProcessDescription.includes("next_blocking_poll_after_ms")
     && remoteReadProcessDescription.includes("must not busy-loop"),

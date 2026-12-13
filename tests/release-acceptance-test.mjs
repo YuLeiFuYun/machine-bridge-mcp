@@ -1,5 +1,6 @@
 import {
   copyFileSync,
+  existsSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
@@ -25,7 +26,7 @@ import {
   verifyTarball,
 } from "../scripts/release-acceptance.mjs";
 import { computePromotionContentDigest } from "../scripts/promotion-digest.mjs";
-import { resolveAcceptedCandidateTarball, stageAcceptedCandidateTarball } from "../scripts/accepted-candidate-tarball.mjs";
+import { resolveAcceptedCandidateTarball, stageAcceptedCandidateTarball, verifyPrepublicationCandidate, verifyPublicationAcceptance } from "../scripts/accepted-candidate-tarball.mjs";
 import {
   canonicalPackageDigest,
   verifyPortableAcceptance,
@@ -85,6 +86,7 @@ try {
 
   const verified = verifyCurrentReleaseAcceptance(root);
   assert(verified.required && verified.metadata.shasum === metadata.shasum, "current package did not match its local acceptance record");
+  verifyPublicationHandoff(verified);
   const candidateDirectory = join(root, ".release-candidate");
   mkdirSync(candidateDirectory);
   copyFileSync(join(output, metadata.filename), join(candidateDirectory, metadata.filename));
@@ -182,6 +184,45 @@ function readTarString(buffer, offset, length) {
   return buffer.subarray(offset, offset + length).toString("utf8").replace(/\0.*$/s, "");
 }
 
+function verifyPublicationHandoff(verified) {
+  const npmCli = process.env.npm_execpath;
+  const moduleUrl = new URL("../scripts/accepted-candidate-tarball.mjs", import.meta.url);
+  writeFileSync(join(root, "stage-check.mjs"), `
+    import { verifyPrepublicationCandidate } from ${JSON.stringify(moduleUrl.href)};
+    const result = verifyPrepublicationCandidate(process.cwd());
+    console.log(result.artifactSha256);
+  `);
+  const retained = verifyPublicationAcceptance(root, { npmCli });
+  const stage = () => stageAcceptedCandidateTarball(root, retained, { npmCli });
+  const candidate = stage();
+  try {
+    candidate.revalidate();
+    expectThrow(stage, "consumed publication ticket");
+    const env = { ...process.env, MBM_PREPUBLICATION_CANDIDATE: candidate.handoff };
+    const result = spawnSync(process.execPath, [npmCli, "run", "--silent", "--prefix", root, "prepublishOnly"], {
+      cwd: root, env, encoding: "utf8", timeout: 60_000, windowsHide: true,
+    });
+    assert(result.status === 0 && result.stdout.trim() === verified.artifactSha256,
+      `isolated prepublication child failed to verify staged bytes: ${result.stderr}`);
+    const lifecycle = { ...env, npm_lifecycle_event: "prepublishOnly", npm_command: "run-script" };
+    expectThrow(() => verifyPrepublicationCandidate(root, { ...lifecycle, MBM_PREPUBLICATION_CANDIDATE: candidate.path }), "invalid prepublication handoff");
+    expectThrow(() => verifyPrepublicationCandidate(root, { ...lifecycle, npm_lifecycle_event: "other" }), "invalid prepublication handoff");
+    const manifest = join(root, "package.json");
+    const before = readFileSync(manifest);
+    writeFileSync(manifest, Buffer.concat([before, Buffer.from(" ")]));
+    expectThrow(() => verifyPrepublicationCandidate(root, lifecycle), "publication source changed");
+    expectThrow(() => candidate.revalidate(), "publication source changed");
+    writeFileSync(manifest, before);
+    writeFileSync(candidate.path, "altered");
+    expectThrow(() => candidate.revalidate(), "tarball hash");
+    expectThrow(() => verifyPrepublicationCandidate(root, lifecycle), "tarball hash");
+  } finally {
+    candidate.dispose();
+  }
+  assert(!existsSync(dirname(candidate.path)), "staged bytes outlived the publication operation");
+  expectThrow(() => candidate.revalidate(), "disposed");
+}
+
 function writePackage(version) {
   writeFileSync(join(root, "package.json"), `${JSON.stringify({
     name: "machine-bridge-mcp",
@@ -193,6 +234,7 @@ function writePackage(version) {
       start: "node bin/machine-mcp.mjs start",
       doctor: "node bin/machine-mcp.mjs doctor",
       "check:fast": "node scripts/run-checks.mjs fast",
+      prepublishOnly: "node stage-check.mjs",
     },
   }, null, 2)}\n`);
 }

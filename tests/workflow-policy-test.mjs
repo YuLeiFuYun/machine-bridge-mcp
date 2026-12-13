@@ -20,6 +20,19 @@ assert(verified.actions >= 20, "workflow policy action inventory unexpectedly sh
 
 verifyCheckoutAttributes();
 
+for (const [from, to, failure] of [
+  ["    name: Ubuntu / full", "    name: Ubuntu / smoke", "lost required full job name"],
+  ["    name: Ubuntu / full", "    name: Ubuntu / full\n    if: false", "missing or conditional"],
+  ["      - run: npm run check:full", "      - run: npm run check:full\n      - run: npm run install:test", "exactly one post-install gate"],
+  ["        run: npm run consumer-security:test -- --verify-acceptance", "        run: npm run consumer-security:test", "lost required executable run command"],
+  ["      - run: npm audit signatures", "      - run: npm audit signatures\n        continue-on-error: true", "missing or conditional"],
+]) {
+  withFixture((fixture) => {
+    replace(fixture, "ci.yml", from, to);
+    expectFailure(fixture, failure);
+  });
+}
+
 withFixture((fixture) => {
   replace(
     fixture,
@@ -188,7 +201,7 @@ for (const expression of [
   "$" + "{{ format('github.event') }}", "$" + "{{ format('''github.event'' }}') }}",
 ]) {
   withFixture((fixture) => {
-    replace(fixture, "ci.yml", "      - run: npm --version", `      - run: echo "${expression}"`);
+    replace(fixture, "ci.yml", "      - run: npm --version", `      - run: npm --version\n      - run: echo "${expression}"`);
     verifyWorkflowPolicy(fixture);
   });
 }
@@ -240,7 +253,7 @@ for (const [before, after] of [
 }
 withFixture((fixture) => {
   replace(fixture, "ci.yml", "      - run: npm --version",
-    '      - run: |\n          printf "%s\\n" \'"run": literal\' \'{ contents: write }\' \'*alias\'');
+    '      - run: npm --version\n      - run: |\n          printf "%s\\n" \'"run": literal\' \'{ contents: write }\' \'*alias\'');
   verifyWorkflowPolicy(fixture);
 });
 

@@ -6,7 +6,7 @@ import { readBoundedRegularFileSync } from "../core/secure-file.mjs";
 import { deploymentDeviceIdentity, saveState } from "../state/state.mjs";
 import { packageRoot } from "../core/timing.mjs";
 import { isOAuthTokenVersion, isWorkerName } from "../state/worker-identity-contract.mjs";
-import { runCf } from "./shell.mjs";
+import { runCf } from "./cloudflare-cli.mjs";
 import { ensureCfAuthenticated, cfDeploymentAccount, withCfProject } from "./cf-project.mjs";
 import { withWorkerSecretsFile } from "../state/worker-secret-file.mjs";
 import { normalizeWorkerOrigin, retryWorkerHealth, workerHealthRequiresRedeploy, workerHealthUserReason } from "../transport/network-proxy.mjs";

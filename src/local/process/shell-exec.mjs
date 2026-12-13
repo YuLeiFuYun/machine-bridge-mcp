@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { attachChildProcessSettlement } from "./settlement.mjs";
-import { BoundedOutput } from "../files/workspace-transaction.mjs";
+import { BoundedOutput } from "./bounded-output.mjs";
 import { terminateProcessTreeAndWait, terminateProcessTreeWithEscalation } from "./tree-facade.mjs";
 
 export function runExecutable(command, args = [], options = {}) {

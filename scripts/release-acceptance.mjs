@@ -90,6 +90,7 @@ export function packProject(root, destination, options = {}) {
     if (typeof record.filename !== "string" || typeof record.shasum !== "string" || typeof record.integrity !== "string") {
       throw new Error("npm pack returned package metadata with invalid field types");
     }
+    if (record.name !== pkg.name || record.version !== pkg.version) throw new Error("staged npm pack package identity changed");
     verifyPublishedInventory(record.files, inventory);
     const metadata = {
       package_name: pkg.name,
@@ -100,13 +101,14 @@ export function packProject(root, destination, options = {}) {
     };
     validatePackMetadata(metadata);
     verifyTarball(join(destination, metadata.filename), metadata);
+    options.onPacked?.(record);
     return metadata;
   } finally {
     rmSync(staging, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   }
 }
 
-function packageInventory(root, npmCli, env, packageName) {
+export function packageInventory(root, npmCli, env, packageName) {
   const result = runNpmPack(root, npmCli, env, [
     "pack",
     "--dry-run",
@@ -162,7 +164,7 @@ function verifyPublishedInventory(files, inventory) {
   if (!Array.isArray(files)) throw new Error("staged npm pack omitted the package file inventory");
   const actual = new Map(files.map((item) => [validatePackagePath(item?.path), normalizePackMode(item?.mode)]));
   const expected = new Map(inventory.map((entry) => [entry.path, entry.mode]));
-  if (actual.size !== expected.size) {
+  if (actual.size !== expected.size || actual.size !== files.length || expected.size !== inventory.length) {
     throw new Error("staged published package inventory changed size");
   }
   for (const [path, mode] of expected) {
@@ -202,7 +204,7 @@ function runNpmPack(cwd, npmCli, env, args) {
   return result;
 }
 
-export function readAcceptance(root, version) {
+export function readAcceptance(root, version, { allowArchived = true } = {}) {
   const path = acceptancePath(root, version);
   let bytes;
   try {
@@ -212,7 +214,7 @@ export function readAcceptance(root, version) {
     );
   } catch (error) {
     const message = String(error?.message || error);
-    if (message.includes("ENOENT") || message.includes("no such file")) {
+    if (allowArchived && (message.includes("ENOENT") || message.includes("no such file"))) {
       const archived = readFromArchiveLedger(root, version);
       if (archived) return archived;
     }
@@ -287,6 +289,7 @@ export function verifyCurrentReleaseAcceptance(root, options = {}) {
     const bytes = verifyTarball(join(temp, metadata.filename), metadata);
     const artifactSha256 = createHash("sha256").update(bytes).digest("hex");
     result = { required: true, metadata, record, artifactSha256 };
+    options.onVerified?.(bytes);
   } catch (error) {
     primaryError = error;
   }

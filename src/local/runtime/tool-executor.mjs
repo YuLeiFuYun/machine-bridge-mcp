@@ -6,7 +6,7 @@ import { validRelayToolSchemaExtension } from "../transport/relay-recovery.mjs";
 import { BridgeError, errorCode, normalizeBridgeError } from "../core/errors.mjs";
 import { classifyReversibility, operationMayHaveSideEffects } from "../core/operation-risk.mjs";
 import { resourceAdmissionLogFields } from "../process/resource-admission-policy.mjs";
-import { normalizeToolResult } from "../core/errors.mjs";
+import { normalizeToolResult } from "../core/tool-result.mjs";
 import { createSecurityAuditFailureReporter } from "./runtime-projections.mjs";
 import { enqueueSecurityAudit, securityAuditPreDispatchMiddleware } from "./security-audit-log.mjs";
 import { shortCallId } from "../../shared/records.mjs";

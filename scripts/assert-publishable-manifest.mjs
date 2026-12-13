@@ -13,7 +13,8 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-const PUBLISHED_SCRIPT_NAMES = new Set(["test", "start", "doctor"]);
+import { PUBLISHED_PACKAGE_SCRIPT_NAMES } from "../src/shared/published-package.mjs";
+const PUBLISHED_SCRIPT_NAMES = new Set(PUBLISHED_PACKAGE_SCRIPT_NAMES);
 const manifestPath = resolve(process.cwd(), "package.json");
 
 // @ts-check

@@ -49,7 +49,7 @@ export const SERIAL_FAST_CHECK_TASKS = Object.freeze([
   "syntax",
 ]);
 
-// Developer feedback loop. The release gate remains check:fast; this plan is
+// Developer feedback loop. Fast is a preflight; only frozen full can issue a receipt. This plan is
 // intentionally small enough to run before every edit.
 export const QUICK_CHECK_TASKS = Object.freeze([
   "privacy:check",
@@ -81,8 +81,8 @@ export const FULL_PREFLIGHT_CHECK_TASKS = Object.freeze([
 
 export const FULL_POST_PLATFORM_CHECK_TASKS = Object.freeze([
   "cf-project:test",
-  "coverage:test",
   "browser-bridge:test",
+  "coverage:test",
   "package:test",
   "install:test",
   "stdio:integration-test",
@@ -95,8 +95,15 @@ export const FULL_ONLY_CHECK_TASKS = Object.freeze([
   ...FULL_POST_PLATFORM_CHECK_TASKS,
 ]);
 
+// Ubuntu full owns platform-independent source and generated-text gates.
+// Preserve every executable behavior test and host-dependent type/build/install check.
+export const SOURCE_ONLY_CHECK_TASKS = Object.freeze([
+  "lint", "syntax", "policy-docs:check", "tool-docs:check",
+  "tool-output-schemas:check", "components-doc:check", "help-resources:check",
+]);
+
 export const PLATFORM_CHECK_TASKS = Object.freeze([
-  ...FAST_CHECK_TASKS,
+  ...FAST_CHECK_TASKS.filter((task) => !SOURCE_ONLY_CHECK_TASKS.includes(task)),
   ...PLATFORM_ONLY_CHECK_TASKS,
 ]);
 

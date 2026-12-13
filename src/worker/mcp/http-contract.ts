@@ -56,6 +56,7 @@ export function validateHttpRequest(input: {
   request: Pick<Request, "headers">;
   body: JsonRpcRequest;
   tools?: readonly ToolDefinition[];
+  lookupTool?: (name: string) => ToolDefinition | undefined;
   supportedVersions?: readonly string[];
 }): McpHttpRequestContext {
   const supportedVersions = input.supportedVersions ?? MCP_PROTOCOL_VERSIONS;
@@ -72,7 +73,10 @@ export function validateHttpRequest(input: {
   if (nameField) validateMirroredName(input.request.headers, params, nameField);
   else rejectUnexpectedMirroredName(input.request.headers);
   if (input.body.method === "tools/call") {
-    validateToolParameterHeaders(input.request.headers, params, input.tools ?? []);
+    const tool = typeof params.name !== "string" ? undefined : input.lookupTool
+      ? input.lookupTool(params.name)
+      : input.tools?.find((candidate) => candidate.name === params.name);
+    validateToolParameterHeaders(input.request.headers, params, tool);
   } else rejectUnexpectedToolParameterHeaders(input.request.headers, []);
 
   let metadata;
@@ -91,7 +95,9 @@ export function validateToolHeaderSchemas(tools: readonly ToolDefinition[]): voi
 export function toolParameterHeaderNames(tools: readonly ToolDefinition[]): ReadonlySet<string> {
   const names = new Set<string>();
   for (const tool of tools) {
-    for (const binding of collectHeaderBindings(tool.inputSchema, tool.name)) names.add(binding.headerName.toLowerCase());
+    const bindings = collectHeaderBindings(tool.inputSchema, tool.name);
+    if (Object.isFrozen(tool) && Object.isFrozen(tool.inputSchema)) staticHeaderBindings.set(tool, bindings);
+    for (const binding of bindings) names.add(binding.headerName.toLowerCase());
   }
   return names;
 }
@@ -178,10 +184,10 @@ function rejectUnexpectedMirroredName(headers: Headers): void {
   if (headers.has("Mcp-Name")) throw headerMismatch("Mcp-Name is not applicable to this JSON-RPC method");
 }
 
-function validateToolParameterHeaders(headers: Headers, params: JsonObject, tools: readonly ToolDefinition[]): void {
-  const toolName = params.name;
-  const tool = typeof toolName === "string" ? tools.find((candidate) => candidate.name === toolName) : undefined;
-  const bindings = tool ? collectHeaderBindings(tool.inputSchema, tool.name) : [];
+const staticHeaderBindings = new WeakMap<ToolDefinition, readonly HeaderBinding[]>();
+
+function validateToolParameterHeaders(headers: Headers, params: JsonObject, tool: ToolDefinition | undefined): void {
+  const bindings = tool ? staticHeaderBindings.get(tool) ?? collectHeaderBindings(tool.inputSchema, tool.name) : [];
   rejectUnexpectedToolParameterHeaders(headers, bindings);
   if (!tool) return;
   const argumentsValue = asObject(params.arguments);

@@ -1,6 +1,7 @@
 // @ts-check
 import { cleanupIsolatedWorktreeDir, MANAGED_JOB_ID, retiredManagedJobDirectories, safeReadDir, readJson, atomicWriteJson, resourceErrorClass } from "./directory.mjs";
 import { lstatSync, rmSync } from "node:fs";
+import { checkRetainedPlanVersion } from "./plan-compatibility.mjs";
 import { BridgeError } from "../core/errors.mjs";
 import { basename, join } from "node:path";
 import { isTerminalManagedJobResult, isTerminalManagedJobStatus, scrubManagedJobArtifacts } from "./terminal-base.mjs";
@@ -108,7 +109,7 @@ export function assertTerminalJobEvidence(dir, status, options = {}) {
   const readResult = typeof options.readResult === "function" ? options.readResult : readJson;
   const result = readResult(resultFile, 4 * 1024 * 1024, "job result");
   if (!result) throw new BridgeError("integrity_error", "managed job terminal result is missing");
-  if (!isTerminalManagedJobResult(result, status.job_id)
+  if (!isTerminalManagedJobResult(result, status.job_id, status)
       || result.status !== status.status || result.finished_at !== status.finished_at) {
     throw new BridgeError("integrity_error", "managed job terminal status and result are inconsistent");
   }
@@ -128,18 +129,14 @@ export function assertTerminalJobEvidence(dir, status, options = {}) {
 /** @param {string} dir @param {TerminalJobStatusRecord} status @param {{removeArtifact?: (file: string) => void}} [options] */
 export function scrubTerminalJobArtifacts(dir, status, options = {}) {
   assertTerminalJobEvidence(dir, status);
+  checkRetainedPlanVersion(dir, { terminal: true });
   const activeChildReady = managedJobActiveChildRecoveryReady(managedJobActiveChildFile(dir));
-  cleanupIsolatedWorktreeDir(join(dir, "runtime", "worktree"), "", join(dir, "runtime"));
   /** @type {(file: string) => void} */
   const removeArtifact = options.removeArtifact || ((file) => rmSync(file, { recursive: true, force: true }));
-  const cleanup = scrubManagedJobArtifacts([
+  if (activeChildReady) cleanupIsolatedWorktreeDir(join(dir, "runtime", "worktree"), "", join(dir, "runtime"));
+  const cleanup = activeChildReady ? scrubManagedJobArtifacts([
     join(dir, "runtime"), join(dir, "plan.json"), join(dir, "runner.pid"), join(dir, "cancel"),
-  ], removeArtifact, terminalCleanupErrorClass);
-  if (!activeChildReady) {
-    cleanup.scrubbed = false;
-    cleanup.errorClass ||= "active_child_unsettled";
-    cleanup.failureCount += 1;
-  }
+  ], removeArtifact, terminalCleanupErrorClass) : { scrubbed: false, errorClass: "active_child_unsettled", failureCount: 1 };
   const pending = !cleanup.scrubbed;
   if (status.artifact_cleanup_pending !== pending
       || (status.artifact_cleanup_error_class || null) !== cleanup.errorClass) {

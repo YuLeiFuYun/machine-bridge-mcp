@@ -11,20 +11,7 @@ const ACTION_SHA = "[0-9a-f]{40}";
 
 export function verifyWorkflowSet(sources) {
   const ci = requiredSource(sources, "ci.yml");
-  for (const command of [
-    "npm run check:platform",
-    "npm run check:full",
-    "npm run privacy:history",
-    "npm run consumer-security:test",
-    "npm audit signatures",
-    "npm run install:test",
-  ]) requireRunCommand(ci, "ci.yml", command);
-  requireRunMatch(
-    ci,
-    "ci.yml",
-    "local candidate acceptance",
-    /^npm pack --ignore-scripts --silent --dry-run --json \| node \.github\/scripts\/verify-release-acceptance\.mjs$/,
-  );
+  verifyCiJobs(ci);
 
   const codeql = requiredSource(sources, "codeql.yml");
   requireJobLine(codeql, "codeql.yml", "analyze", /^        language: \[javascript-typescript, actions\]$/, "CodeQL language matrix");
@@ -71,6 +58,43 @@ export function verifyWorkflowSet(sources) {
   requireTopLevelScalar(workflowPolicy, "workflow-policy.yml", "name", "Workflow Policy Gate");
   requireRunCommand(workflowPolicy, "workflow-policy.yml", "node .github/scripts/workflow-policy.mjs");
   requireRunCommand(workflowPolicy, "workflow-policy.yml", "node tests/workflow-policy-test.mjs");
+}
+
+// Commands are scoped to a required, unconditional job. Moving a check into
+// a different lane or replacing it with a commented duplicate is not proof.
+export function verifyCiJobs(ci) {
+  requireTopLevelScalar(ci, "ci.yml", "name", "CI");
+  requireJobLine(ci, "ci.yml", "platform-check", /^    name: \$\{\{ matrix\.os \}\} \/ platform \+ install$/, "platform job name");
+  requireJobLine(ci, "ci.yml", "platform-check", /^        os: \[macos-latest, windows-latest\]$/, "platform matrix");
+  requireJobLine(ci, "ci.yml", "platform-check", /^    runs-on: \$\{\{ matrix\.os \}\}$/, "platform runner");
+  requireJobLine(ci, "ci.yml", "full-check", /^    name: Ubuntu \/ full$/, "full job name");
+  const commands = new Map([
+    ["platform-check", ["npm run check:platform", "npm run install:test"]],
+    ["full-check", ["npm run check:full"]],
+    ["package-audit", [
+      "npm run privacy:history", "npm run consumer-security:test -- --verify-acceptance",
+      "npm audit --prefix src/local/wrangler-toolchain --audit-level=high",
+      "npm audit --audit-level=high", "npm audit --omit=dev --audit-level=high", "npm audit signatures",
+    ]],
+  ]);
+  const all = runCommands(ci);
+  for (const [job, required] of commands) {
+    const body = jobLines(ci, job);
+    if (!body || body.some((line) => /^\s*(?:-\s*)?(?:if|continue-on-error):/.test(stripYamlComment(line)))) {
+      throw new Error(`CI job ${job} is missing or conditional`);
+    }
+    if (job !== "platform-check") requireJobLine(ci, "ci.yml", job, /^    runs-on: ubuntu-latest$/, "Ubuntu runner");
+    const source = body.join("\n");
+    const steps = runCommands(source);
+    for (const command of ["node scripts/prepare-pinned-npm.mjs", "npm --version", "npm ci", ...required]) {
+      requireRunCommand(source, "ci.yml", command);
+    }
+    for (const command of required) {
+      if (all.filter((value) => value === command).length !== 1 || steps.indexOf(command) <= steps.indexOf("npm ci")) {
+        throw new Error(`CI requires exactly one post-install gate: ${command}`);
+      }
+    }
+  }
 }
 
 function requiredSource(sources, name) {

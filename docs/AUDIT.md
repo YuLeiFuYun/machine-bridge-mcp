@@ -1,10 +1,10 @@
 # Current audit status
 
-The source dependency override and private hardened npm bootstrap pin brace-expansion 5.0.12 with the registry SHA-512 artifact integrity, addressing GHSA-q2hr-2g5m-vwhr, GHSA-qhr7-859c-m2p7, and GHSA-6j4f-fj2g-mc7p. Consumer packages have no postinstall hook. The original upstream cf bundle must pass its pinned integrity check before private CLI execution. Real private builds declare the exact audited Wrangler provider and receive the executable runner.
+The source lock and the private Cloudflare lock serve different installations. Both pin cf 1.1.0, Wrangler 4.173.1, Miniflare 5.20261208.1, workerd 1.20261208.1, Sharp 0.35.5, ws 8.23.2, undici 8.13.1 and zod 4.6.7. The architecture gate compares versions, registry URLs and SHA-512 integrity for shared providers and enforces reviewed lifecycle scripts. Do not copy unrelated development dependencies into the private tree. The original cf network bundle has its own SHA-256 check before execution; its bundled undici 8.14.1 is not the lockfile override.
 
-Both the source and private toolchains also pin transitive `undici 7.30.1` and `zod 4.6.7` through bounded overrides, closing GHSA-4qv8-2p9j-2685, GHSA-f72v-6w45-q472, GHSA-xjj6-f33q-929c, and GHSA-mrhx-c7xc-m3w5 without changing the audited cf/Wrangler providers. Both lockfiles pass `npm audit --audit-level=high`.
+The source override pins brace-expansion 5.0.13. The private Cloudflare lock does not contain it. The separate hardened npm 12.0.2 bootstrap checks tarball integrity and replaces npm's own bundled brace-expansion and undici with 5.0.12 and 6.28.0 respectively. These are three distinct dependency graphs.
 
-Source and private Cloudflare toolchain pin Sharp 0.35.5 (GHSA-wq5f-xc86-pv6w). Integrity checks reject older installs; consumer trees require 0.35.5 or newer. Audit each lock separately.
+Source and private lock audits are independent: run `npm audit --audit-level=high` at the root and `npm audit --prefix src/local/wrangler-toolchain --audit-level=high` for the private lock. For toolchain upgrades also install each lock in its own clean directory with reviewed script policy and verify `npm audit signatures` there. Root signatures do not attest a private installation. The normalized consumer tarball has no postinstall hook; its installed dependency graph, audit, signatures and SBOM are verified separately.
 
 This file is a compact statement of current cross-cutting audit conclusions and residual limits. It is intentionally version-agnostic: release identity, candidate acceptance, publication state, and soak state are authoritative only in package metadata, release records, Git history/tags, and the external release systems they describe. This file is not a release-state authority.
 

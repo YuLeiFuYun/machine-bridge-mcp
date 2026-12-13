@@ -8,7 +8,9 @@
 // Usage:
 //   node scripts/generate-tool-output-schemas.mjs            # rewrite the catalog
 //   node scripts/generate-tool-output-schemas.mjs --check    # fail when the catalog drifts
-//   node scripts/generate-tool-output-schemas.mjs --observe  # re-observe the contract first
+//   node scripts/generate-tool-output-schemas.mjs --observe  # general local harness
+//   node scripts/generate-tool-output-schemas.mjs --observe-automation --contract-only
+// The latter updates only the fixture. No live UI, child process, app or Git operation is dispatched.
 
 import { execFileSync } from "node:child_process";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
@@ -33,6 +35,19 @@ if (args.has("--observe")) {
 
 const catalog = JSON.parse(readFileSync(catalogPath, "utf8"));
 const contract = observedContract ?? JSON.parse(readFileSync(contractPath, "utf8"));
+const refresh = args.has("--observe-automation") || args.has("--observe");
+if (refresh || args.has("--check")) {
+  await refreshAutomation(contract, !refresh);
+  await refreshManagedStatus(contract, !refresh);
+}
+if (args.has("--contract-only")) {
+  if (!args.has("--observe-automation") || args.has("--check") || args.has("--observe")) {
+    throw new Error("--contract-only requires standalone --observe-automation");
+  }
+  writeFileSync(contractPath, JSON.stringify(contract, null, 2) + "\n");
+  console.log("Offline automation projections verified: " + contract.verified + "/" + contract.total);
+  process.exit(0);
+}
 const missing = [];
 const drifted = [];
 for (const tool of catalog) {
@@ -64,7 +79,7 @@ if (args.has("--check")) {
     console.log(`tool output schema check ok (${catalog.length} tools, ${contract.verified} verified, generation ${metadata.toolSchemaGeneration})`);
   }
 } else {
-  if (observedContract) writeFileSync(contractPath, `${JSON.stringify(observedContract, null, 2)}\n`);
+  if (refresh) writeFileSync(contractPath, `${JSON.stringify(contract, null, 2)}\n`);
   writeFileSync(catalogPath, `${JSON.stringify(catalog, null, 2)}\n`);
   if (metadata.toolCatalogSha256 !== digest) {
     metadata.toolCatalogSha256 = digest;
@@ -75,7 +90,7 @@ if (args.has("--check")) {
 }
 
 function outputSchemaFor(toolName, entry) {
-  const properties = {};
+  const properties = Object.create(null);
   const injected = new Set(Array.isArray(entry.stdio_injected) ? entry.stdio_injected : []);
   for (const [name, type] of Object.entries(entry.properties || {})) {
     if (injected.has(name)) continue;
@@ -109,6 +124,99 @@ function schemaForObservedType(type) {
   // would make the other valid response fail client validation.
   if (type === "null" || type === "unknown") return {};
   return { type };
+}
+
+// Only reviewed producer invariants may be required. Multi-mode, nullable and
+// arbitrary JSON slots must stay open when the supported modes differ.
+async function refreshAutomation(contract, checkStored) {
+  const { automationOutputSamples } = await import("../tests/fixtures/automation-output-samples.mjs");
+  const { successes, errors } = await automationOutputSamples();
+  for (const error of errors) {
+    if (error.isError !== true || observeResult(error).verified || observeResult({ $mcp: error }).verified) {
+      throw new Error("an automation failure entered its success contract");
+    }
+  }
+  const requiredByTool = new Map([
+    ["computer_observe", ["surface", "snapshot_id"]],
+    ["computer_act", ["surface", "action", "snapshot_id", "dispatch_status", "effect_status"]],
+    ["browser_list_tabs", ["tabs"]],
+    ["browser_screenshot", ["tab_id", "mime_type"]],
+    ["browser_get_source", ["frames"]],
+    ["browser_inspect_page", ["frames"]],
+    ["browser_network_log", ["entries"]],
+  ]);
+  for (const [name, values] of successes) {
+    if (!Object.hasOwn(contract.tools, name)) throw new Error("unknown automation fixture: " + name);
+    const { verified, properties } = mergeObservations(values.map(observeResult));
+    if (!verified || !Object.keys(properties).length) throw new Error("empty automation fixture: " + name);
+    const required = requiredByTool.get(name) || [];
+    const entry = {
+      verified: true, evidence: "offline_service_projection", properties,
+      conditional: Object.keys(properties).filter((key) => !required.includes(key)), required,
+    };
+    if (checkStored && JSON.stringify(contract.tools[name]) !== JSON.stringify(entry)) {
+      throw new Error(name + ": automation fixture drift; run --observe-automation");
+    }
+    const schema = outputSchemaFor(name, entry);
+    for (const value of values) checkProjection(name, value, schema);
+    contract.tools[name] = entry;
+  }
+  contract.verified = Object.values(contract.tools).filter((entry) => entry.verified).length;
+  contract.note = "Top-level successful outputs only. offline_service_projection uses real service and transport projections with synthetic browser, native or Computer Use backends, not a live device. offline_job_manager uses temporary staged, cancelled and queued records with runner dispatch disabled. Conditional fields are optional; stdio_injected fields are not advertised. Regenerate these projections with --observe-automation.";
+}
+
+// Exercise the real manager with a draft, pre-spawn fixture and terminal
+// cancellation. No runner may launch, even if the queued fixture ages out.
+async function refreshManagedStatus(contract, checkStored) {
+  const { createManagedJobTestManager, pendingDependencyFixture } = await import("../tests/fixtures/managed-jobs/common.mjs");
+  const sandbox = await mkdtemp(join(tmpdir(), "mbm-job-contract-"));
+  let manager;
+  try {
+    manager = createManagedJobTestManager({
+      jobRoot: join(sandbox, "jobs"), workspace: sandbox, recover: false,
+      policy: { allowWrite: true, execMode: "direct", minimalEnv: true },
+      runnerSpawnProcess() { throw new Error("offline projection attempted to spawn a runner"); },
+    });
+    const draft = manager.stage({ steps: [{ argv: [process.execPath, "--version"] }] });
+    const queued = await pendingDependencyFixture(manager, "waiting");
+    const before = manager.read(draft);
+    const cancellations = [manager.cancel(draft), manager.cancel(draft), manager.cancel(queued)];
+    const reads = [before, manager.read(draft), manager.read(queued)];
+    for (const [name, values] of [["read_job", reads], ["cancel_job", cancellations]]) {
+      // publicStatus supplies the common stable keys even for retained V1
+      // records. Result data and mode-specific cleanup fields remain optional.
+      const required = [
+        "job_id", "name", "status", "main_outcome", "created_at", "started_at", "finished_at", "current_phase", "current_step",
+        "approval", "plan_sha256", "cleanup_guarantee", "error_class", "cleanup_error_class", "recovery_attempts",
+        "recovery_history", "recovery_history_complete", "result_persisted", "terminal_record_error_class",
+        "artifact_cleanup_pending", "artifact_cleanup_error_class", "dependency_total", "dependency_pending_count",
+        ...(name === "cancel_job" ? ["cancellation_requested", "cancellation_outcome"] : []),
+      ];
+      const entry = mergeObservationMetadata(mergeObservations(values.map(observeResult)), { required });
+      if (required.some((field) => !entry.required.includes(field))) throw new Error(name + " lost required job evidence");
+      entry.evidence = "offline_job_manager";
+      if (checkStored && JSON.stringify(entry) !== JSON.stringify(contract.tools[name])) {
+        throw new Error(name + ": managed-job fixture drift; run --observe-automation");
+      }
+      const schema = outputSchemaFor(name, entry);
+      for (const value of values) checkProjection(name, value, schema);
+      contract.tools[name] = entry;
+    }
+  } finally {
+    manager?.stopRunnerExitRecovery();
+    await rm(sandbox, { recursive: true, force: true });
+  }
+}
+
+function checkProjection(name, value, schema) {
+  for (const field of schema.required || []) {
+    if (!Object.hasOwn(value, field)) throw new Error(name + " omitted required field " + field);
+  }
+  for (const [field, actual] of Object.entries(value)) {
+    if (!Object.hasOwn(schema.properties, field)) throw new Error(name + " missing field " + field);
+    const expected = schema.properties[field].type;
+    if (expected && expected !== jsonType(actual)) throw new Error(name + " type drift: " + field);
+  }
 }
 
 async function observeContract() {
@@ -193,6 +301,11 @@ Return deterministic skill content for the output-observation harness.
       }
     }
     for (const [index, name] of runtimeToolHandlerNames().entries()) {
+      // Never target an operator's running applications or paired browser to refresh a schema.
+      if (/^(?:browser_|computer_|pair_browser_extension$|(?:open|inspect|operate|list)_local_application)/.test(name)) {
+        tools[name] = previous.tools?.[name] || { verified: false, properties: {} };
+        continue;
+      }
       const observations = [];
       let startProcessResult = null;
       let startJobResult = null;
@@ -275,7 +388,7 @@ Return deterministic skill content for the output-observation harness.
 function mergeObservations(observations) {
   const verified = observations.filter((entry) => entry.verified);
   if (!verified.length) return { verified: false, properties: {} };
-  const properties = {};
+  const properties = Object.create(null);
   for (const observation of verified) {
     for (const [name, type] of Object.entries(observation.properties)) {
       if (!Object.hasOwn(properties, name)) properties[name] = type;
@@ -303,7 +416,7 @@ function mergeObservationMetadata(observed, previous) {
     }
   }
   for (const name of Object.keys(rest.properties)) {
-    if (!injectedSet.has(name) && !alwaysPresent.has(name)) conditionalSet.add(name);
+    if (!injectedSet.has(name) && (!alwaysPresent.has(name) || !previous?.required?.includes(name))) conditionalSet.add(name);
   }
   const conditional = Object.keys(rest.properties).filter((name) => conditionalSet.has(name));
   const required = Object.keys(rest.properties).filter((name) => !conditionalSet.has(name) && !injectedSet.has(name));
@@ -317,10 +430,11 @@ function mergeObservationMetadata(observed, previous) {
 
 function observeResult(result) {
   if (!result || typeof result !== "object" || Array.isArray(result)) return { verified: false, properties: {} };
+  if (result.isError === true || result.$mcp?.isError === true) return { verified: false, properties: {} };
   const structured = result.$mcp?.structuredContent;
   const value = structured && typeof structured === "object" && !Array.isArray(structured) ? structured : result;
   if (value === result && Object.hasOwn(result, "$mcp")) return { verified: false, properties: {} };
-  const properties = {};
+  const properties = Object.create(null);
   for (const [key, field] of Object.entries(value)) {
     if (key === "$mcpText") continue;
     properties[key] = jsonType(field);
@@ -355,9 +469,6 @@ function observationArguments(name, state) {
     resolve_task_capabilities: { task: "observe tool output contract" },
     load_local_skill: { skill: "contract-skill" },
     run_local_command: { name: "contract-command" },
-    computer_observe: { surface: "browser" },
-    browser_manage_tabs: { action: "new" },
-    browser_action: { action: "reload" },
     list_files: { path: ".", max_files: 5 },
     read_file: { path: "contract.txt", max_bytes: 6 },
     view_image: { path: "pixel.png" },

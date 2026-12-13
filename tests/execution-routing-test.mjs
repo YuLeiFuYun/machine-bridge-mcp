@@ -220,6 +220,28 @@ assert(commitRoute?.tools.includes("git_commit") && commit.recommended_tools.inc
   "Git commit intent did not expose the bounded structured commit surface");
 assert(commitRoute.guidance.includes("prefer git_commit"), "Git route no longer prefers the narrow commit surface over generic process execution");
 
+// An exact tool name is a deterministic selection, not a fuzzy task. Exposed
+// tools are still bounded by both the effective policy and current inventory.
+for (const { name } of catalog) {
+  const query = buildExecutionRouting(' ' + name + ' ', { policy: policyProfile("full"), seedTools: ["git_status"] });
+  assert(query.ranked_tools[0]?.tool === name && query.recommended_tools[0] === name,
+    "explicit tool name did not take priority: " + name);
+  assert(query.ranked_tools.length === 1 && query.selection_basis === "exact_name", "exact tool lookup entered fuzzy ranking");
+}
+const narrow = buildExecutionRouting("exec_command", {
+  policy: policyProfile("review"), availableTools: ["read_file", "exec_command", "constructor", 1, ["write_file"]],
+  seedTools: ["exec_command"],
+});
+assert(narrow.effective_tool_count === 1 && narrow.authority_source === "policy_and_inventory"
+  && narrow.recommended_tools.every((name) => name === "read_file")
+  && narrow.routes.every((route) => route.tools.every((name) => name === "read_file"))
+  && narrow.selection_basis !== "exact_name",
+"an out-of-policy or unrecognized tool escaped the effective routing ceiling");
+assert(buildExecutionRouting("read_file", { availableTools: [] }).recommended_tools.length === 0,
+  "empty current inventory was treated as unrestricted");
+assert(buildExecutionRouting("read_file and search_text").selection_basis === "ranked"
+  && shell.authority_source === "policy", "multi-tool intent or policy provenance was lost");
+
 const regressionCases = [
   { task: "Inspect the Git diff and recent commit history", primary: "git-review" },
   { task: "Edit the source files and apply a precise patch", primary: "workspace-edit" },
@@ -265,7 +287,9 @@ assert(routingMetadata?.includes("execution_routing.continuation") && routingMet
 
 const descriptions = new Map(catalog.map((tool) => [tool.name, tool.description]));
 assert(descriptions.get("exec_command")?.includes("pipelines") && descriptions.get("exec_command")?.includes("general escape hatch"),
-  "exec_command description lost the positive Bash selection boundary");
+  "exec_command description lost the shell selection boundary");
+assert(/PowerShell.*zsh.*bash.*sh/.test(descriptions.get("exec_command")),
+  "exec_command omitted the platform-specific interpreter order");
 assert(descriptions.get("run_process")?.includes("explicit executable plus argv") && descriptions.get("run_process")?.includes("no shell syntax"),
   "run_process description no longer distinguishes direct argv from Bash composition");
 assert(descriptions.get("run_local_command")?.includes("repository already defines") && descriptions.get("run_local_command")?.includes("registered command"),

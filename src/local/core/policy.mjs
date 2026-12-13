@@ -229,12 +229,21 @@ export function assertToolAllowed(policy, name) {
  * @param {PolicyInput} [policy]
  * @param {{ toolGroups?: Iterable<string> | null, includeCore?: boolean }} [options]
  */
-export function toolsForPolicy(policy = {}, options = {}) {
+function policyTools(policy = {}, options = {}) {
   const normalized = normalizePolicy(policy);
   const groupAllow = expandToolGroupNames(options.toolGroups, { includeCore: options.includeCore });
   return TOOLS.filter((tool) => policyAllowsAvailability(normalized, tool.availability)
-      && (!groupAllow || groupAllow.has(tool.name)))
-    .map(({ availability, ...tool }) => structuredClone(tool));
+    && (!groupAllow || groupAllow.has(tool.name)));
+}
+
+/** @param {ToolDefinition} tool */
+function publicDefinition({ availability, ...definition }) {
+  return structuredClone(definition);
+}
+
+/** @param {PolicyInput} [policy] @param {{ toolGroups?: Iterable<string> | null, includeCore?: boolean }} [options] */
+export function toolsForPolicy(policy = {}, options = {}) {
+  return policyTools(policy, options).map(publicDefinition);
 }
 
 /**
@@ -242,11 +251,7 @@ export function toolsForPolicy(policy = {}, options = {}) {
  * @param {{ toolGroups?: Iterable<string> | null, includeCore?: boolean }} [options]
  */
 export function toolNamesForPolicy(policy = {}, options = {}) {
-  const normalized = normalizePolicy(policy);
-  const groupAllow = expandToolGroupNames(options.toolGroups, { includeCore: options.includeCore });
-  return TOOLS.filter((tool) => policyAllowsAvailability(normalized, tool.availability)
-      && (!groupAllow || groupAllow.has(tool.name)))
-    .map((tool) => tool.name);
+  return policyTools(policy, options).map((tool) => tool.name);
 }
 
 export function allToolNames() {
@@ -299,6 +304,6 @@ export class PolicyGate {
 
   /** @param {{ toolGroups?: Iterable<string> | null, includeCore?: boolean }} [options] */
   definitions(options = {}) {
-    return toolsForPolicy(this.policy, options).filter((tool) => this.allowedNames.has(tool.name));
+    return policyTools(this.policy, options).filter((tool) => this.allowedNames.has(tool.name)).map(publicDefinition);
   }
 }

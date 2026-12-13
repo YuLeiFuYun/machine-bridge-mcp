@@ -4,6 +4,7 @@ import { WorkerToolError } from "../core/errors.ts";
 import { verifyManagedJobCapability } from "./managed-job-contract.ts";
 import type { AuthorityRevocation } from "../../shared/authority-revocation.mjs";
 import { JOB_MONITOR_CLAIM_TTL_MS, ManagedJobMonitorClaimStore } from "./job-monitor-store.ts";
+import { MCP_TASK_TERMINAL_JOB_STATUSES } from "../../shared/mcp-task-contract.mjs";
 import { cacheableResult, McpProtocolError } from "../../shared/mcp-protocol.mjs";
 import { rpcError, rpcResult, type JsonRpcRequest } from "./jsonrpc.ts";
 import { CODE_MODE_SDK_RESOURCE_URI, HELP_RESOURCES, helpResourceMimeType, readHelpResource } from "../../shared/help-resources.mjs";
@@ -217,11 +218,7 @@ const RESOURCE = Object.freeze({
   _meta: { ui: { prefersBorder: true, csp: { connectDomains: [], resourceDomains: [] } } },
 });
 
-const TERMINAL_STATUSES = [
-  "succeeded", "failed", "cancelled", "succeeded_cleanup_failed", "failed_cleanup_failed",
-  "cancelled_cleanup_failed", "recovered", "recovery_failed", "runner_failed", "runner_launch_failed",
-  "recovery_exhausted", "cancelled_before_start", "expired_before_start",
-];
+const TERMINAL_STATUSES = [...MCP_TASK_TERMINAL_JOB_STATUSES];
 
 const WIDGET_HTML = String.raw`<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">

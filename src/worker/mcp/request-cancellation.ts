@@ -32,6 +32,10 @@ export class McpRequestCancellationRegistry {
     this.onFailClosed = options.onFailClosed ?? (() => {});
   }
 
+  owns(requestKey: string): boolean {
+    return this.active.has(requestKey);
+  }
+
   cancel(requestKey?: string, reason: unknown = "client request cancelled"): boolean {
     if (!requestKey) return false;
     this.prune();

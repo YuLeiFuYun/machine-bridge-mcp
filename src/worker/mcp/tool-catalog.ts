@@ -33,7 +33,7 @@ export const EXPLICIT_TAB_TOOLS = new Set([
 function applyHostedBrowserTargetContract(definition: BrowserTargetToolDefinition, schema: BrowserTargetJsonSchema): void {
   if (EXPLICIT_TAB_TOOLS.has(definition.name)) {
     schema.required = [...new Set([...(schema.required ?? []), "tab_id"])];
-    definition.description = `${definition.description} Hosted calls require an explicit tab_id obtained from browser_list_tabs; they never fall back to whichever tab happens to be active, so concurrent hosted conversations cannot retarget this operation merely by changing browser focus.`;
+    definition.description = `${definition.description} Hosted calls require an explicit tab_id from browser_list_tabs, never the active tab by default.`;
     return;
   }
   if (definition.name === "computer_observe") {
@@ -119,7 +119,7 @@ function applyHostedManagedJobToolContract(
     if (definition.name === "start_job") {
       schema.required = [...new Set([...(schema.required ?? []), "idempotency_key"])];
       const monitorGuidance = includeJobMonitor
-        ? " On an MCP Apps-capable host, an active result may report ui_monitor_candidate=true plus ui_monitor_render_tool=render_job_monitor and a fresh non-secret ui_monitor_id. That is an optional job-status surface, not automatic task handoff. If remaining same-response work needs the managed job's terminal result, do not render the monitor; preserve job_id plus recovery_key and continue bounded server-paced read_job calls. Render only when the current assistant task can deliberately transfer this job's status polling. When intentionally rendering, preserve the pre-issued ID, call render_job_monitor once with the exact job_id, recovery_key, and ui_monitor_id, then call read_job with the same ID without depending on the render result being planner-visible. A matching current View claim on an ordinary job reports ui_monitor_claimed=true, status_polling_mode=ui_monitor, host_turn_handoff_recommended=false, and follow_up_read_required=false: the View owns duplicate status polling for that job only and does not own unrelated assistant work or require ending the response. If and only if the persisted active job declares continuation_mode=task_supervisor, the same proven current claim may report host_turn_handoff_recommended=true; that is safe because the durable supervisor already owns all remaining noninteractive task work, not because the View owns assistant execution. continuation_mode=task_supervisor must be omitted for ordinary child jobs and grants no new execution or capability authority."
+        ? " On MCP Apps, ui_monitor_candidate=true offers a status view, not task ownership. If work still needs the result, keep reading. For deliberate handoff, call render_job_monitor once with the issued ui_monitor_id, job_id and recovery_key, then read_job with that same ID. Only a current claim changes status_polling_mode=ui_monitor, and only a declared task_supervisor can recommend task handoff."
         : "";
       definition.description = `${definition.description} Hosted calls require an idempotency_key known before dispatch. Accepted hosted jobs return principal-bound recovery_key and control_key capabilities; use recovery_key for read_job and dependency references, and control_key for cancel_job. Dependency references require dependency_recovery entries for every depends_on job.${monitorGuidance} ${continuationRule}`;
     } else {
@@ -128,7 +128,7 @@ function applyHostedManagedJobToolContract(
     return true;
   }
   if (definition.name === "list_jobs") {
-    definition.description = `${definition.description} Hosted listing returns aggregate retained/capacity/activity state only and deliberately omits job handles, names, and recent_process_recovery so independent hosted conversations cannot discover each other's durable recovery identifiers. Recover a known job with read_job plus its recovery_key; use local CLI/stdio for global administration. This remains an inventory operation, not a polling primitive; do not repeat list_jobs merely to wait for active jobs.`;
+    definition.description = `${definition.description} Hosted listing returns aggregate retained/capacity/activity state only and deliberately omits job handles, names and recent_process_recovery. Use read_job with recovery_key; do not repeat list_jobs to wait.`;
     return true;
   }
   if (definition.name === "read_job") {
@@ -140,7 +140,7 @@ function applyHostedManagedJobToolContract(
     wait.maximum = relay.maximumManagedJobReadWaitMs;
     wait.default = relay.defaultManagedJobReadWaitMs;
     const monitorReadGuidance = includeJobMonitor
-      ? " Do not render_job_monitor merely to avoid waiting when remaining task work needs this job's terminal result. If a monitor was deliberately rendered, pass the same ui_monitor_id that the preceding active start_job already returned; do not wait for or infer an ID from the render result. A matching claim on an ordinary job may report ui_monitor_claimed=true with status_polling_mode=ui_monitor, host_turn_handoff_recommended=false, and follow_up_read_required=false. That means the View owns further status polling for this job only; it does not imply that the assistant should finish unrelated or still-actionable work. For a persisted active continuation_mode=task_supervisor job, the same proven current claim may instead report host_turn_handoff_recommended=true because the supervisor itself already encapsulates all remaining noninteractive task work; the monitor still has status-only authority."
+      ? " If already rendered, pass the issued ui_monitor_id. Only a verified current claim transfers polling. Ordinary jobs keep host_turn_handoff_recommended=false; only an active task_supervisor can recommend handoff."
       : "";
     definition.description = `${definition.description} Hosted reads require the principal-bound recovery_key returned when the job was accepted; a job_id alone is not remote read authority. Hosted active reads use a server-side long-poll by default: wait up to ${relay.defaultManagedJobReadWaitMs / 1000} seconds, with a public wait_ms maximum of ${relay.maximumManagedJobReadWaitMs / 1000} seconds. Nonterminal progress is coalesced for at least ${relay.managedJobReadNonterminalProgressMinimumMs / 1000} seconds. A caller may read an active job again in the same assistant response when terminal state or further progress is required; do not busy-loop.${monitorReadGuidance} ${continuationRule}`;
     return true;
@@ -155,10 +155,50 @@ function applyHostedManagedJobToolContract(
 }
 
 const allTools = toolCatalog as WorkerToolDefinition[];
+const readOutput = structuredClone(allTools.find((tool) => tool.name === "read_job")!.outputSchema) as JsonSchema;
+
+// The immediate hosted result and its asynchronous task completion are both
+// durable envelopes. Reuse the canonical read_job fields for settled snapshots.
+function declareHostedSettlement(definition: WorkerToolDefinition, includeJobMonitor: boolean) {
+  const schema = definition.outputSchema as JsonSchema;
+  const bool = { type: "boolean" };
+  const str = { type: "string" };
+  const integer = { type: "integer" };
+  if (definition.name === "stage_job") {
+    Object.assign(schema.properties, { recovery_key: READ_KEY_SCHEMA, control_key: CONTROL_KEY_SCHEMA, recovery: { type: "object" } });
+    return;
+  }
+  const progressFields = {
+    tool_schema_generation: integer, status_polling_mode: str, host_turn_handoff_recommended: bool,
+    same_response_followup_supported: bool, managed_job_detached_from_mcp_response: bool,
+    host_turn_deadline_observable: bool, host_terminal_receipt_observable: bool,
+    managed_job_read_wait_ms: integer, managed_job_read_wait_timed_out: bool,
+    managed_job_read_nonterminal_progress_minimum_ms: integer,
+  };
+  if (definition.name === "read_job") {
+    Object.assign(schema.properties, progressFields, { continuation_mode: str });
+    if (includeJobMonitor) Object.assign(schema.properties, {
+      follow_up_read_required: bool, ui_follow_up_read_required: bool, ui_monitor_claimed: bool,
+    });
+    return;
+  }
+  schema.properties = {
+    ...readOutput.properties, ...schema.properties, ...progressFields,
+    execution_mode: str, source_tool: str, continuation_mode: str, main_outcome: str,
+    result: { type: "object" }, follow_up_read_required: bool,
+    initial_settlement_terminal: bool, initial_settlement_unavailable: bool,
+    idempotency_key_accepted: bool, idempotency_replay: bool, progress: { type: "object" },
+    recovery_key: READ_KEY_SCHEMA, control_key: CONTROL_KEY_SCHEMA,
+  };
+  if (includeJobMonitor && definition.name === "start_job") Object.assign(schema.properties, {
+    ui_monitor_candidate: bool, ui_monitor_id: MONITOR_ID_SCHEMA, ui_monitor_claim_required: bool,
+    completion_delivery: str, ui_monitor_render_tool: str,
+  });
+}
 
 export const workerToolSchemaGeneration = Number(serverMetadata.toolSchemaGeneration);
 
-const HOSTED_CONTINUATION_RULE = "Do not infer or preempt a host/tool deadline from elapsed wall-clock time. While tool calls continue to be accepted and the current task still needs the result, bounded same-response follow-up may continue. Hand progress back only after an actual host/tool boundary is observed, external input or authorization is required, or the user explicitly requested a checkpoint. If an actual host/tool boundary ends the response, preserve the durable recovery identifier and resume that same operation later instead of resubmitting its underlying side effect.";
+const HOSTED_CONTINUATION_RULE = "Do not infer or preempt a host/tool deadline from elapsed wall-clock time. Follow the same handle while calls are accepted and the result is needed. Pause only at an observed boundary, required input/approval or requested checkpoint; never repeat an uncertain effect.";
 
 export const serverInfoTool = schemaTaggedTool(workerServerInfoTool(publicTool(allTools.find((tool) => tool.name === "server_info")!)));
 
@@ -172,7 +212,10 @@ const rawWorkspaceTools = allTools.filter((tool) => tool.name !== "server_info")
 
 export const workspaceTools = Object.freeze(rawWorkspaceTools.map((tool) => schemaTaggedTool(remotePublicTool(tool, true))));
 
-export const workspaceToolsPlain = Object.freeze(rawWorkspaceTools.map((tool) => schemaTaggedTool(remotePublicTool(tool, false))));
+export const workspaceToolsPlain = Object.freeze(rawWorkspaceTools.map((tool, index) =>
+  tool.name === "start_job" || tool.name === "read_job"
+    ? schemaTaggedTool(remotePublicTool(tool, false))
+    : workspaceTools[index]!));
 
 const publicTools = [serverInfoTool, jobMonitorRenderTool, jobMonitorClaimTool, jobMonitorReadTool, ...workspaceTools];
 
@@ -199,11 +242,14 @@ function remotePublicTool(tool: WorkerToolDefinition, includeJobMonitor = true):
     const wait = schemaProperty(schema, "wait_ms");
     wait.maximum = relayContract.maximumProcessReadWaitMs;
     wait.default = relayContract.maximumProcessReadWaitMs;
-    definition.description = `${String(definition.description)} Hosted reads support paced follow-up. Omitted wait_ms defaults to ${relayContract.maximumProcessReadWaitMs} ms; set wait_ms=0 only for an intentional immediate checkpoint. Remote blocking waits last at most ${relayContract.maximumProcessReadWaitMs} ms. If another would-block read arrives inside the ${relayContract.remoteProcessBlockingPollCooldownMs / 1000}-second cooldown, the daemon paces that same MCP call until output/exit or the cooldown boundary instead of returning a rapid running checkpoint. A caller may read a live session again in the same assistant response when the task needs more output or terminal state, but must not busy-loop and should respect next_blocking_poll_after_ms. Use run_process/read_job for non-interactive durable work. ${HOSTED_CONTINUATION_RULE}`;
+    definition.description = `${definition.description} Hosted paced follow-up: wait_ms defaults to ${relayContract.maximumProcessReadWaitMs} ms (maximum); 0 requests an immediate checkpoint. Repeated would-block reads stay in the same MCP call until output/exit or the ${relayContract.remoteProcessBlockingPollCooldownMs / 1000}-second cooldown boundary. In the same assistant response respect next_blocking_poll_after_ms; you must not busy-loop. Prefer run_process/read_job for durable work. ${HOSTED_CONTINUATION_RULE}`;
   }
   applyHostedManagedJobToolContract(definition, schema, relayContract, HOSTED_CONTINUATION_RULE, { includeJobMonitor });
   applyHostedBrowserTargetContract(definition, schema);
   applyHostedResultBudgetContract(definition, schema, relayContract);
+  if (["stage_job", "start_job", "read_job"].includes(definition.name) || isRemoteDurableProcessTool(definition.name)) {
+    declareHostedSettlement(definition, includeJobMonitor);
+  }
   if (isRemoteDurableProcessTool(definition.name)) {
     const timeout = schemaProperty(schema, "timeout_seconds");
     timeout.maximum = REMOTE_DURABLE_PROCESS_MAXIMUM_TIMEOUT_SECONDS;
@@ -213,7 +259,7 @@ function remotePublicTool(tool: WorkerToolDefinition, includeJobMonitor = true):
     if (outputSchema && typeof outputSchema === "object") {
       outputSchema.required = ["accepted", "job_id", "name", "status", "execution_mode", "source_tool", "recovery", "cleanup"];
     }
-    definition.description = `${String(definition.description)} Remote calls require an idempotency_key known to the caller before dispatch, then commit as one-step durable jobs before execution; timeout_seconds controls child execution after resource admission rather than the MCP response lifetime. After durable acceptance, the original tool call waits up to ${relayContract.durableProcessInitialSettlementWaitMs} ms for a short helper to settle. A terminal initial response includes the managed-job result with follow_up_read_required=false; an active response keeps the same job_id/recovery envelope with follow_up_read_required=true, including the principal-bound recovery_key and control_key added by the Worker. This coalesces the common helper-plus-read double event without shortening execution or weakening recovery. The managed runner may wait up to ${relayContract.maximumManagedJobResourceAdmissionWaitMs / 60_000} minutes pre-spawn for cooperative resource admission; read_job reports current_phase=resource_admission while no child has started. Reuse the same idempotency key after an ambiguous acceptance response to recover the same accepted job/result. After successful acceptance, bounded same-response read_job follow-up uses the returned job_id plus recovery_key and is allowed only when the job remains active; do not busy-loop. ${HOSTED_CONTINUATION_RULE}`;
+    definition.description = `${definition.description} Choose idempotency_key before dispatch. Retry ambiguous acceptance only with identical arguments and key. Remote calls commit a one-step durable job. Allow up to ${relayContract.maximumManagedJobResourceAdmissionWaitMs / 60_000} minutes pre-spawn (current_phase=resource_admission); timeout_seconds limits subsequent execution. Initial settlement waits up to ${relayContract.durableProcessInitialSettlementWaitMs} ms. Preserve job_id, recovery_key and control_key. If follow_up_read_required=true, use bounded same-response read_job follow-up with recovery_key; otherwise inspect the terminal result. ${HOSTED_CONTINUATION_RULE}`;
     return definition;
   }
   if (!isConfigurableForegroundTool(definition.name)) return definition;
@@ -242,5 +288,13 @@ function workerServerInfoTool(tool: WorkerToolDefinition): WorkerToolDefinition 
 function schemaProperty(schema: JsonSchema, name: string): Record<string, unknown> { const property = schema.properties[name]; if (property === undefined) throw new Error(`hosted tool schema is missing the ${name} property`); return property; }
 
 function schemaTaggedTool(tool: WorkerToolDefinition): WorkerToolDefinition {
-  return tagToolSchemaGeneration(tool, workerToolSchemaGeneration) as WorkerToolDefinition;
+  const tagged = tagToolSchemaGeneration(tool, workerToolSchemaGeneration) as WorkerToolDefinition;
+  freezeSchema(tagged);
+  return tagged;
+}
+
+function freezeSchema(value: unknown): void {
+  if (value === null || typeof value !== "object" || Object.isFrozen(value)) return;
+  for (const child of Object.values(value)) freezeSchema(child);
+  Object.freeze(value);
 }

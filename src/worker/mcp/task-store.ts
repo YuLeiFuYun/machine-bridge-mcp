@@ -1,6 +1,6 @@
 import type { AuthorityRevocation } from "../../shared/authority-revocation.mjs";
 import { recordMatchesAuthorityRevocation } from "../../shared/authority-revocation.mjs";
-import { isMcpTaskJobId, MCP_TASK_TTL_MS } from "../../shared/mcp-task-contract.mjs";
+import { isMcpTaskAugmentedTool, isMcpTaskJobId, MCP_TASK_TTL_MS } from "../../shared/mcp-task-contract.mjs";
 import type { AuthorizedToken } from "../oauth/authority.ts";
 
 export const MAX_MCP_TASKS = 128;
@@ -22,13 +22,15 @@ const STORE_FIELDS = new Set(["schema_version", "tasks"]);
 const TASK_FIELDS = new Set([
   "taskId", "status", "statusMessage", "createdAt", "lastUpdatedAt", "expiresAt",
   "result_chunk_count", "result_bytes", "result_sha256", "reserved_result_bytes", "owner_kind",
-  "owner_account_id", "owner_account_version", "owner_client_id", "owner_family_id", "owner_role",
+  "owner_account_id", "owner_account_version", "owner_client_id", "owner_family_id", "owner_role", "source_tool", "projection_version",
 ]);
 
 export type McpTaskStatus = "working" | "input_required" | "completed" | "cancelled" | "failed";
 
 export type McpTaskRecord = Readonly<{
   taskId: string;
+  source_tool?: string;
+  projection_version?: 1;
   status: McpTaskStatus;
   statusMessage: string;
   createdAt: string;
@@ -56,8 +58,8 @@ export class McpTaskStore {
   private readonly storage: Storage;
   constructor(storage: Storage) { this.storage = storage; }
 
-  create(taskId: string, authorized: AuthorizedToken, now = Date.now()): Promise<McpTaskRecord | null> {
-    if (!isMcpTaskJobId(taskId)) return Promise.resolve(null);
+  create(taskId: string, authorized: AuthorizedToken, now = Date.now(), sourceTool?: string): Promise<McpTaskRecord | null> {
+    if (!isMcpTaskJobId(taskId) || (sourceTool !== undefined && !isMcpTaskAugmentedTool(sourceTool))) return Promise.resolve(null);
     return this.storage.transaction(async (transaction) => {
       const state = await readState(transaction);
       const before = state.tasks.length;
@@ -65,7 +67,8 @@ export class McpTaskStore {
       const existing = state.tasks.find((task) => task.taskId === taskId);
       if (existing) {
         if (before !== state.tasks.length) await writeState(transaction, state);
-        return matchesAuthorized(existing, authorized) ? existing : null;
+        return matchesAuthorized(existing, authorized)
+          && (sourceTool === undefined || existing.source_tool === sourceTool) ? existing : null;
       }
       if (state.tasks.length >= MAX_MCP_TASKS) {
         if (before !== state.tasks.length) await writeState(transaction, state);
@@ -78,7 +81,7 @@ export class McpTaskStore {
         if (before !== state.tasks.length) await writeState(transaction, state);
         return null;
       }
-      const task = makeTask(taskId, authorized, timestamp, expiresAt);
+      const task = makeTask(taskId, authorized, timestamp, expiresAt, sourceTool);
       state.tasks.push(task);
       await writeState(transaction, state);
       return task;
@@ -143,12 +146,15 @@ export class McpTaskStore {
       // proves the backing job is gone; this records a result-delivery failure explicitly.
       const terminalResultMissing = previous.status === "completed"
         && previous.result_chunk_count === 0 && status === "failed";
-      if (previous.status !== "working" && previous.status !== "input_required" && !terminalResultMissing) {
+      // Older Workers also set cancelled on a mere acknowledgement. Only a real
+      // read may reconcile such a row; once verified it too is monotonic.
+      const legacyCancellation = previous.status === "cancelled" && previous.projection_version === undefined;
+      if (previous.status !== "working" && previous.status !== "input_required" && !terminalResultMissing && !legacyCancellation) {
         if (before !== state.tasks.length) await writeState(transaction, state);
         return previous;
       }
       const normalizedMessage = statusMessage.slice(0, 512);
-      if (previous.status === status && previous.statusMessage === normalizedMessage) {
+      if (!legacyCancellation && previous.status === status && previous.statusMessage === normalizedMessage) {
         if (before !== state.tasks.length) await writeState(transaction, state);
         return previous;
       }
@@ -196,7 +202,7 @@ export class McpTaskStore {
         }
       }
       const next = Object.freeze({
-        ...previous, ...resultMetadata, status, statusMessage: normalizedMessage, lastUpdatedAt: new Date(now).toISOString(),
+        ...previous, ...resultMetadata, ...(legacyCancellation ? { projection_version: 1 as const } : {}), status, statusMessage: normalizedMessage, lastUpdatedAt: new Date(now).toISOString(),
       });
       state.tasks[index] = next;
       await writeState(transaction, state);
@@ -246,6 +252,8 @@ function validTask(value: unknown): value is McpTaskRecord {
   const task = value as Partial<McpTaskRecord>;
   return Object.keys(value).every((key) => TASK_FIELDS.has(key))
     && isMcpTaskJobId(task.taskId)
+    && (task.projection_version === undefined || task.projection_version === 1)
+    && (task.source_tool === undefined || (task.projection_version === 1 && typeof task.source_tool === "string" && isMcpTaskAugmentedTool(task.source_tool)))
     && typeof task.status === "string" && STATUSES.has(task.status)
     && typeof task.statusMessage === "string" && task.statusMessage.length <= 512
     && validTimestamp(task.createdAt) && validTimestamp(task.lastUpdatedAt)
@@ -262,8 +270,9 @@ function validTask(value: unknown): value is McpTaskRecord {
     && nonempty(task.owner_client_id) && nonempty(task.owner_family_id) && nonempty(task.owner_role);
 }
 
-function makeTask(taskId: string, authorized: AuthorizedToken, createdAt: string, expiresAt: number): McpTaskRecord {
+function makeTask(taskId: string, authorized: AuthorizedToken, createdAt: string, expiresAt: number, sourceTool?: string): McpTaskRecord {
   return Object.freeze({
+    ...(sourceTool ? { source_tool: sourceTool, projection_version: 1 as const } : {}),
     taskId, status: "working", statusMessage: "Accepted for execution.", createdAt, lastUpdatedAt: createdAt, expiresAt, owner_kind: "account",
     result_chunk_count: 0, result_bytes: 0, result_sha256: "", reserved_result_bytes: 0,
     owner_account_id: authorized.accountId, owner_account_version: authorized.accountVersion,

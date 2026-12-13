@@ -341,7 +341,7 @@ Acceptance uses a ten-second budget plus the separate five-second Worker settlem
 The managed runner can separately wait up to thirty minutes for cooperative machine-user resource admission.
 The shared ceiling is exposed as `server_info.tool_delivery.managed_job_resource_admission_wait_max_ms`.
 
-While `read_job.current_phase` is `resource_admission`, no child has started.
+While `read_job.current_phase` is `resource_admission`, the current step has not spawned; earlier steps may already have effects.
 Owner diagnostics may correlate this with `runtime.resource_admission`; narrower accounts retain the job and use its phase rather than requesting machine-wide activity.
 Completed steps keep total `duration_ms`, while local/owner reads additionally expose `resource_admission_ms`; delegated non-owner reads omit that machine-user scheduling timing.
 
@@ -353,6 +353,8 @@ Accepted jobs survive MCP disconnect and daemon/service replacement; process ses
 
 For one coherent non-interactive sequence, prefer a repository umbrella command or multi-step `start_job`.
 Durable acceptance proves ownership, not task success.
+Use [the settlement fields](MANAGED_JOBS.md#reading-execution-and-cancellation-evidence) separately: `main_outcome` records the main phase, `result_persisted=false` warns that the result is unavailable, and `dispatch_state` records each step's execution evidence.
+Only `status=succeeded` without conflicting or lost result evidence releases dependencies. `cancellation_outcome=requested` is intent; `too_late` and `already_finished` do not reverse execution. A missing response is unknown, not a reason to repeat an effect.
 When the task needs the result, hosted `read_job` may follow the known durable `job_id` with its preserved `recovery_key` repeatedly in the same assistant response while calls remain accepted.
 Active reads report `status_polling_mode=bounded_followup` and `host_turn_handoff_recommended=false`.
 Omitted `wait_ms` uses a 40-second server long-poll; the public maximum is 60 seconds, and explicit zero is an immediate checkpoint.
@@ -499,6 +501,8 @@ If an app changes UI hierarchy or localizes labels, inspect again and use role/i
 `machine-mcp` is a foreground command.
 It remains attached to the terminal, defaults to `info` logging, and stops on `Ctrl+C`.
 `machine-mcp service start` launches the installed platform service in the background and returns to the shell; that service uses `warn` logging.
+
+The first relay connection has a separate 60-second monotonic readiness deadline. A permanent refusal on one transport leaves the other eligible. `relay_startup_unavailable` means neither transport could establish a connection; `relay_startup_timeout` means neither became ready in time. Check proxy settings, endpoint access and the device session. Only confirmed `relay_device_session_expired` rules out that shared session immediately; a single transport failure is not grounds to rotate credentials.
 
 A global npm install changes the CLI files on disk but does not replace an already running Node process.
 Startup and other state-changing CLI operations use a token/process-identity lock and wait up to 30 seconds for a normal concurrent startup to finish; duration limits use monotonic elapsed time, so NTP or manual wall-clock correction does not lengthen or shorten the wait; a short launchd/systemd overlap is therefore serialized rather than reported immediately as an error.
@@ -663,7 +667,9 @@ Never substitute the candidate CLI for that older runtime before remote transiti
 In addition to tools dispatch (`tools/list`, `tools/call`), Machine Bridge projects standard MCP 2026 operations across both local stdio and authenticated remote Cloudflare Worker relay:
 
 - **MCP Tasks (`tasks/get`, `tasks/update`, `tasks/cancel`)**:
-  The authenticated remote Worker advertises the `io.modelcontextprotocol/tasks` extension. A client must include that extension capability in each request before eligible asynchronous `tools/call` requests can receive a durable task handle. `tasks/get` reads owner-bound status and the terminal tool result; `tasks/cancel` requests cancellation and acknowledges the request without claiming it has already settled. `tasks/update` accepts the extension response object, but this server does not currently issue client-input requests. Task records expire after their declared TTL. Terminal results are copied into task storage when a client polls after completion, provided the serialized result fits the declared per-task and aggregate storage budgets; clients should continue polling until a terminal state is returned. If `read_job` returns `not_found` before a terminal result has been persisted (for example, because the backing managed-job record was evicted), the next `tasks/get` marks the task failed with an explicit result-unavailable error rather than leaving it permanently `working` or claiming an unavailable result; the missing result cannot be reconstructed. The local stdio server does not advertise this extension; use `start_job`, `read_job`, and `cancel_job` directly there. The removed `tasks/list` and `tasks/result` aliases are not part of the current contract.
+  Native stdio and the authenticated Worker advertise `io.modelcontextprotocol/tasks`. Declare the extension on each request. `tasks/get` reports the task and, when available, the original tool's result. `tasks/update` cannot complete a task with no pending input request. `tasks/list` and `tasks/result` are not current methods.
+  Cancellation acknowledgement is not proof of termination. Poll the same task; execution can win the race. A completed protocol request can contain an error result. In particular, `recovered` describes cleanup after interruption, not business success.
+  Worker task records are owner-bound and expire at their declared TTL. Continue polling until terminal: only bounded results can be retained when observed. If the backing job disappears before its result is retained, a later read reports failure rather than inventing a result. Do not resubmit an ambiguous mutation.
 - **MCP Prompts (`prompts/list`, `prompts/get`)**:
   Exposes project developer instructions (`agent_instructions`), git diff review prompt templates (`code_review`), and local agent skill execution (`run_skill`) natively into AI client prompt selectors.
 - **MCP Resources (`resources/list`, `resources/templates/list`, `resources/read`)**:
@@ -706,6 +712,10 @@ The default profile state is `~/.local/state/machine-bridge-mcp` on POSIX (or th
 Never use the control root as `--state-dir` or copy profile state into it.
 On POSIX, every state, profile, job, service-log, browser-pairing, and temporary-secret directory is descriptor-opened without following the final symlink, restricted to `0700`, and revalidated; failure stops the operation.
 State/config and lock files are owner-only, bounded, and committed through flushed atomic primitives.
+
+Workspace file edits use optimistic checks. Atomic publication of one file does not provide a cross-editor compare-and-swap or crash-atomic publication of an entire patch. Coordinate other writers; after a conflict, read the current file before preparing a new edit. A `patch_recovery_incomplete` result requires inspection of every affected path before retrying.
+
+`apply_patch` admits a 5 MiB envelope and 5 MiB per file, up to 256 operations/paths and 4,096 hunks, 32 MiB each of prepared source and output, and 96 MiB of reads including revalidation. Indexing, comparison and match work share request-wide limits. If preparation reports `patch_complexity_limit`, narrow the patch rather than repeating it unchanged. Splitting across calls also splits rollback boundaries.
 A permission, type, symbolic-link, size, encoding, or I/O failure is reported; only successfully read invalid JSON is moved to a bounded `.corrupt-*` backup.
 Removal applies the same fail-closed rule to global config, every profile state, and daemon ownership records.
 
@@ -806,6 +816,8 @@ They do not install the public key in Google, modify `authorized_keys`, or grant
 
 ## Managed jobs and local recovery
 
+For shell composition, `exec_command` uses PowerShell on Windows. Elsewhere it selects `/bin/zsh`, then `/bin/bash`, then `/bin/sh` in order of availability. If a script needs a specific shell, run its explicit executable and arguments using `run_process` where that interpreter is installed and authorized.
+
 Managed jobs require the host to expose process start time. macOS and Windows use the platform process APIs; Linux reads `/proc/<pid>/stat` plus `/proc/stat` and falls back to `ps`. A container without `/proc` or `ps` fails closed with `child_identity_unverified`; run `machine-mcp doctor` before relying on durable jobs there.
 
 Register local-only resources from the terminal:
@@ -835,7 +847,7 @@ A staged plan is a non-running draft and has no terminal promotion path.
 A trusted owner uses `start_job`; an explicit local operator may submit a reviewed JSON plan with `job submit`.
 A managed job transitions through `queued`, `running`, `cleaning`, and a terminal status such as `succeeded`, `failed`, or `cancelled`.
 Cleanup-specific terminal variants report a failed finally phase.
-If a runner PID dies after main execution has begun, the next daemon/job-CLI reconciliation marks the job interrupted, removes stale private runtime copies, and runs the finally phase in recovery mode.
+If the runner dies after main execution begins, daemon/job-CLI reconciliation enters recovery. Recovery must establish ownership and resolve the old child before removing its private runtime files and attempting cleanup. An unverifiable identity is not evidence that the process is gone.
 A runner that dies while still in pre-execution `queued/dependency_wait` is instead relaunched as the same dependency-wait job, because no dependent main side effect has started yet.
 During that wait, secure dependency-state reads classified as `permission_denied`, `identity_changed`, or generic `resource_unavailable` receive a fixed 45-second recovery grace so a transient Windows sharing/atomic-replacement window does not permanently fail the downstream; a successful read clears the grace, while persistent unavailability and missing/integrity/witness-invalid evidence still fail closed.
 Recovery never replays ordinary business steps: a terminal `recovered` status means recovery/finally work completed after the original runner was interrupted, not that the main steps succeeded.

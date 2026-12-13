@@ -1,7 +1,8 @@
 import relayContract from "../../shared/relay-contract.json" with { type: "json" };
 import { RelayConnection } from "./relay-connection.mjs";
 import { DaemonHttpRelayConnection } from "./daemon-http-relay.mjs";
-import { relayServerErrorReconnectCategory, sanitizeProtocolErrorCode } from "./relay-classification.mjs";
+import { createMonotonicDeadline } from "../core/timing.mjs";
+import { relayFatalMessage, relayServerErrorReconnectCategory, sanitizeProtocolErrorCode } from "./relay-classification.mjs";
 import { positiveInteger } from "../../shared/numbers.mjs";
 
 export class ResilientRelayConnection {
@@ -14,7 +15,10 @@ export class ResilientRelayConnection {
     this.fallbackDelayMs = positiveInteger(options.fallbackDelayMs, relayContract.httpFallbackActivationDelayMs);
     this.activeTransport = "";
     this.closed = true;
-    this.startResolve = null;
+    this.startup = null;
+    this.now = options.now;
+    // Cover one full connect/handshake/probe attempt plus scheduling slack.
+    this.startupTimeoutMs = positiveInteger(options.startupTimeoutMs, 60_000);
     this.startPromise = null;
     this.fallbackTimer = null;
     this.fallbackArmedTakeover = false;
@@ -34,6 +38,7 @@ export class ResilientRelayConnection {
     this.http = new HttpRelayClass({
       ...options.http,
       onReady: (event) => this.handleReady("https", event),
+      onStartupFailure: (code) => this.startupFailure(this.startup, "https", code),
       onDisconnect: () => this.handleDisconnect("https"),
     });
   }
@@ -41,12 +46,57 @@ export class ResilientRelayConnection {
   start() {
     if (!this.closed && this.startPromise) return this.startPromise;
     this.closed = false;
-    this.startPromise = new Promise((resolve) => { this.startResolve = resolve; });
-    void this.websocket.start().catch(() => {
-      /* RelayConnection owns reconnect/backoff and reports readiness through callbacks; startup rejection is not terminal here. */
-    });
+    const attempt = {
+      ...Promise.withResolvers(), unavailable: new Set(),
+      deadline: createMonotonicDeadline(this.startupTimeoutMs, this.now),
+    };
+    this.startup = attempt;
+    this.startPromise = attempt.promise;
+    const expire = () => {
+      if (attempt !== this.startup) return;
+      if (attempt.deadline.expired()) return this.failStartup("relay_startup_timeout");
+      attempt.timer = this.scheduler.setTimeout(expire, Math.ceil(attempt.deadline.remainingMs()));
+    };
+    expire();
+    if (!this.startup) return attempt.promise;
     this.armFallback(this.fallbackDelayMs);
-    return this.startPromise;
+    try {
+      void this.websocket.start().catch((error) => this.startupFailure(attempt, "websocket", error?.code));
+    } catch (error) {
+      this.startupFailure(attempt, "websocket", error?.code);
+    }
+    return attempt.promise;
+  }
+
+  startupFailure(attempt, transport, code) {
+    if (!attempt || attempt !== this.startup) return;
+    // Both adapters sign with the same local device session. A route's proxy,
+    // upgrade or HTTP refusal does not prove the other route cannot authenticate.
+    if (code === "relay_device_session_expired") return this.failStartup(code);
+    attempt.unavailable.add(transport);
+    if (attempt.unavailable.size === 2) return this.failStartup("relay_startup_unavailable");
+    if (transport === "https") this.http.stop();
+    else {
+      this.clearFallbackTimer();
+      this.armFallback(0);
+    }
+  }
+
+  finishStartup(ready, error) {
+    const attempt = this.startup;
+    if (!attempt) return;
+    this.startup = null;
+    this.scheduler.clearTimeout(attempt.timer);
+    if (error) attempt.reject(error);
+    else attempt.resolve(ready);
+  }
+
+  failStartup(code) {
+    const message = code === "relay_device_session_expired" ? relayFatalMessage(code)
+      : code === "relay_startup_timeout" ? "remote relay did not reach authenticated readiness before the startup deadline"
+        : "neither WebSocket nor HTTPS could establish the initial relay";
+    this.finishStartup(false, Object.assign(new Error(message), { code }));
+    this.stop();
   }
 
   stop() {
@@ -60,8 +110,7 @@ export class ResilientRelayConnection {
     this.lastFallbackTakeoverMs = 0;
     this.lastFallbackTakeoverOutageNumber = 0;
     this.fallbackTakeoversByOutage.clear();
-    this.startResolve?.(false);
-    this.startResolve = null;
+    this.finishStartup(false);
     this.startPromise = null;
   }
 
@@ -195,6 +244,8 @@ export class ResilientRelayConnection {
 
   handleReady(transport, event) {
     if (this.closed) return;
+    if (this.startup?.unavailable.has(transport)) return;
+    if (this.startup?.deadline.expired()) return this.failStartup("relay_startup_timeout");
     const previousTransport = this.activeTransport;
     const bridgeWasReady = previousTransport === "websocket" || previousTransport === "https";
     if (transport === "websocket") {
@@ -214,8 +265,7 @@ export class ResilientRelayConnection {
       this.recordFallbackTakeover(websocket);
       this.activeTransport = "https";
     }
-    this.startResolve?.(true);
-    this.startResolve = null;
+    this.finishStartup(true);
     if (bridgeWasReady) {
       if (transport === "websocket" && previousTransport === "https") {
         try { this.onTransportHandover({ ...event, transport, previousTransport }); }
@@ -292,7 +342,7 @@ export class ResilientRelayConnection {
   }
 
   armFallback(delay, takeoverWebSocketConnectionId = "", allowReadyWebSocket = false) {
-    if (this.closed) return;
+    if (this.closed || this.startup?.unavailable.has("https")) return;
     const takeoverWebSocket = /^connection_[A-Za-z0-9_-]{43}$/.test(String(takeoverWebSocketConnectionId || ""));
     if (this.http.status().closed === false) {
       if (takeoverWebSocket) this.http.start({ takeoverWebSocket: true, takeoverWebSocketConnectionId });
@@ -303,13 +353,20 @@ export class ResilientRelayConnection {
       this.clearFallbackTimer();
     }
     this.fallbackArmedTakeover = takeoverWebSocket;
-    this.fallbackTimer = this.scheduler.setTimeout(() => {
+    const timer = this.scheduler.setTimeout(() => {
+      if (timer !== this.fallbackTimer) return;
       this.fallbackTimer = null;
       this.fallbackArmedTakeover = false;
       if (this.closed || (!allowReadyWebSocket && this.websocket.status().ready === true)) return;
-      this.http.start({ takeoverWebSocket, ...(takeoverWebSocket ? { takeoverWebSocketConnectionId } : {}) });
+      try {
+        this.http.start({ takeoverWebSocket, ...(takeoverWebSocket ? { takeoverWebSocketConnectionId } : {}) });
+      } catch (error) {
+        if (!this.startup) throw error;
+        this.startupFailure(this.startup, "https", error?.code);
+      }
     }, Math.max(0, Number(delay) || 0));
-    this.fallbackTimer?.unref?.();
+    this.fallbackTimer = timer;
+    timer?.unref?.();
   }
 
   clearFallbackTimer() {

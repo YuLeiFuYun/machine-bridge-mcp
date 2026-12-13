@@ -1,6 +1,6 @@
 import { buildContinuation, observationDiff, projectPostObservation } from "./computer-use-observation.mjs";
 import { buildRetryGuidance } from "./computer-use-policies.mjs";
-import { normalizeToolResult } from "../core/errors.mjs";
+import { normalizeToolResult } from "../core/tool-result.mjs";
 
 const WORST_CASE_SNAPSHOT_ID = `cu_${"A".repeat(80)}`;
 

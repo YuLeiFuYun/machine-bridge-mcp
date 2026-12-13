@@ -3,6 +3,11 @@ import { readFile } from "node:fs/promises";
 import vm from "node:vm";
 import { performance } from "node:perf_hooks";
 
+import strict from "node:assert/strict";
+import { BrowserBrokerRoutes, BrowserRequestRegistry } from "../src/local/automation/browser-broker-routes.mjs";
+import * as protocol from "../src/local/automation/browser-extension-protocol.mjs";
+const { browserMutatingMethods, browserSettlements, activationSettlements } = protocol;
+
 const serviceWorkerSource = await readFile(new URL("../browser-extension/service-worker.js", import.meta.url), "utf8");
 const brokerAuthSource = await readFile(new URL("../browser-extension/broker-auth.js", import.meta.url), "utf8");
 const pairingBootstrapSource = await readFile(new URL("../browser-extension/pairing-bootstrap.js", import.meta.url), "utf8");
@@ -17,6 +22,7 @@ const devtoolsInputSource = await readFile(new URL("../browser-extension/devtool
 const browserOperationsSource = await readFile(new URL("../browser-extension/browser-operations.js", import.meta.url), "utf8");
 const browserOperationHelpers = loadBrowserOperations(createContext({ chrome: baseChrome() }));
 
+await testActivationSettlement();
 await testPairingGrantBoundary();
 await testInternalDelayService();
 testBrowserOperationScalarExactness();
@@ -51,6 +57,49 @@ await testAggregateFrameAndSourceBudgets();
   await testStageAPairingTrustAndReconnectRecovery();
   await testRealDevtoolsInputPageActionIntegration();
   console.log("browser service worker test ok");
+
+
+async function testActivationSettlement() {
+  for (const [stop, phase, settlement, effect, verification] of [
+    [1, "before_activation", "not_started", "none", "not_started"],
+    [2, "activation_attempted", "unknown", "unknown", "unknown"],
+    [3, "activated", "unknown", "activation_applied", "failed"],
+    [4, "focus_attempted", "unknown", "activation_applied", "unknown"],
+    [5, "focused", "applied", "activation_and_focus_applied", "failed"],
+  ]) {
+    let calls = 0;
+    const invoke = async () => {
+      if (++calls === stop) throw new Error("private-failure-detail");
+      return { id: 1, windowId: 1, active: true };
+    };
+    const context = createContext({ chrome: baseChrome({ tabs: { get: invoke, update: invoke }, windows: { update: invoke } }) });
+    const api = loadBrowserOperations(context);
+    const worker = loadServiceWorker(context, ["handleMessage"]);
+    let request, response;
+    const routes = new BrowserBrokerRoutes({ maximum: 1, extensionConnected: () => true,
+      getExtensionSocket: () => ({ readyState: 1, send(value) { request = value; } }) });
+    const registry = new BrowserRequestRegistry();
+    const client = { readyState: 1, send(value) { registry.settle(JSON.parse(value)); } };
+    const pending = registry.request({
+      transport: { send(value) { routes.handleClientMessage(client, value); } },
+      method: "manage_tabs", params: { action: "activate", tabId: 1 }, timeoutSeconds: 3,
+    }).catch((error) => error);
+    await worker.handleMessage({ readyState: 1, bridgeReady: true,
+      send(value) { response = JSON.parse(value); routes.settleExtensionResponse(response); } }, request);
+    const result = await pending;
+    const wire = JSON.stringify(response);
+    assert(calls === stop && !/private-failure-detail/.test(wire), "activation was repeated or disclosed private text");
+    assert(response.phase === phase && response.settlement === settlement, "missing activation phase: " + phase);
+    assert(result.retryable === false && result.details?.phase === phase && result.details.effect === effect
+      && result.details.verification === verification && result.details.effect_settlement === settlement, "activation settlement lost at broker: " + phase);
+    const truncated = JSON.parse(api.responsePayload({ ...response, method: "manage_tabs", maxBytes: 1 }));
+    assert(truncated.phase === phase && truncated.settlement === settlement, "bounded response lost activation progress");
+    const contract = context.__machineBridgeBrowserOperationContract;
+    strict.deepEqual(Array.from(contract.mutatingMethods), browserMutatingMethods);
+    strict.deepEqual(Array.from(contract.settlements), browserSettlements);
+    strict.deepEqual({ ...contract.activationSettlements }, activationSettlements);
+  }
+}
 
 async function testPairingGrantBoundary() {
   const token = "g".repeat(32);

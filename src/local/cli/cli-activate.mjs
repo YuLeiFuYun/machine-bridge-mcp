@@ -52,6 +52,8 @@ const COMMAND_OPTIONS = new Map(Object.entries({
   uninstall: new Set(["stateDir", "keepWorker", "yes"]),
 }));
 
+export const CLI_OPTION_COMMANDS = Object.freeze([...COMMAND_OPTIONS.keys()]);
+
 const SINGLE_WORKSPACE_POSITIONAL_COMMANDS = new Set(["start", "activate", "stdio", "status", "doctor", "full-test", "rotate-secrets"]);
 
 const STATIC_POSITIONAL_RULES = new Map([
@@ -63,7 +65,7 @@ const STATIC_POSITIONAL_RULES = new Map([
 
 const RESOURCE_POSITIONAL_LIMITS = new Map(Object.entries({ add: 3, "generate-ssh-key": 3, remove: 2, check: 2 }));
 
-const JOB_POSITIONAL_LIMITS = new Map(Object.entries({ read: 2, inspect: 2, cancel: 2, submit: 2 }));
+const JOB_POSITIONAL_LIMITS = new Map(Object.entries({ list: 1, read: 2, inspect: 2, cancel: 2, submit: 2 }));
 
 const ACCOUNT_POSITIONAL_LIMITS = new Map(Object.entries({ list: 1, clients: 1, "revoke-client": 2, add: 3, role: 3, enable: 2, disable: 2, "rotate-password": 2, remove: 2 }));
 
@@ -83,11 +85,11 @@ const ACTION_POSITIONAL_RULES = new Map(Object.entries({
   },
   autostart(args) { return ACTION_POSITIONAL_RULES.get("service")(args); },
   resource(args) {
-    const action = String(args._[0] || "list");
+    const action = String(args._[0] || "list").toLowerCase();
     return { max: RESOURCE_POSITIONAL_LIMITS.get(action) ?? 1, tooMany: `resource ${action} received too many positional arguments` };
   },
   account(args) {
-    const action = String(args._[0] || "list");
+    const action = String(args._[0] || "list").toLowerCase();
     return { max: ACCOUNT_POSITIONAL_LIMITS.get(action) ?? 1, tooMany: `account ${action} received too many positional arguments` };
   },
   browser(args) {
@@ -95,7 +97,7 @@ const ACTION_POSITIONAL_RULES = new Map(Object.entries({
     return { max: 1, tooMany: `browser ${action} received too many positional arguments` };
   },
   job(args) {
-    const action = String(args._[0] || "list");
+    const action = String(args._[0] || "list").toLowerCase();
     const max = JOB_POSITIONAL_LIMITS.get(action);
     return max === undefined ? null : { max, tooMany: `job ${action} received too many positional arguments` };
   },

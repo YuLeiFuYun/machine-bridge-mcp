@@ -1,3 +1,4 @@
+import { MANAGED_JOB_PLAN_VERSION } from "./plan-compatibility.mjs";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, realpathSync, statSync } from "node:fs";
@@ -109,7 +110,7 @@ function parsePlan(args, context, inspectExternal) {
     }
   }
   return {
-    version: 1,
+    version: MANAGED_JOB_PLAN_VERSION,
     name,
     ...(continuationMode === null ? {} : { continuation_mode: continuationMode }),
     ...(dependsOn === null ? {} : { depends_on: dependsOn }),

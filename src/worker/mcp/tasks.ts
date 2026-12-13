@@ -1,9 +1,10 @@
-import { MCP_MISSING_REQUIRED_CLIENT_CAPABILITY, completeResult } from "../../shared/mcp-protocol.mjs";
+import { McpProtocolError, completeResult } from "../../shared/mcp-protocol.mjs";
 import type { AuthorizedToken } from "../oauth/authority.ts";
 import { publicWorkerToolError, WorkerToolError } from "../core/errors.ts";
-import { rpcError, rpcResult, textToolResult, type JsonRpcRequest } from "./jsonrpc.ts";
+import { rpcError, rpcResult, type JsonRpcRequest } from "./jsonrpc.ts";
+import { projectTaskSnapshot } from "./task-projection.ts";
 import { McpTaskStore } from "./task-store.ts";
-import { isMcpTaskJobId, supportsMcpTasks, taskClientCapabilities, isMcpTaskAugmentedTool, isSeedableTaskJobStatus, isSuccessfulJobStatus, MCP_TASK_POLL_INTERVAL_MS, statusMessageFor, taskStatusForJob } from "../../shared/mcp-task-contract.mjs";
+import { isMcpTaskJobId, supportsMcpTasks, isMcpTaskMethod, validateMcpTaskRequest, isMcpTaskAugmentedTool, isSeedableTaskJobStatus, isSuccessfulJobStatus, MCP_TASK_POLL_INTERVAL_MS, statusMessageFor, taskStatusForJob } from "../../shared/mcp-task-contract.mjs";
 import type { AuthorityRevocation } from "../../shared/authority-revocation.mjs";
 import { issueManagedJobCapability } from "./managed-job-contract.ts";
 import type { McpTaskRecord } from "./task-store.ts";
@@ -29,16 +30,12 @@ export async function dispatchWorkerTaskOperation(
   requestKey?: string,
 ): Promise<{ status: number; message: Record<string, unknown> } | null> {
   const method = request.method;
-  if (method !== "tasks/get" && method !== "tasks/update" && method !== "tasks/cancel") return null;
-  if (!supportsMcpTasks(taskClientCapabilities(request))) {
-    return { status: 200, message: rpcError(request.id, MCP_MISSING_REQUIRED_CLIENT_CAPABILITY, "Missing required client capability", {
-      requiredCapabilities: { extensions: { "io.modelcontextprotocol/tasks": {} } },
-    }) };
-  }
-  const params = taskObject(request.params);
-  const taskId = typeof params.taskId === "string" ? params.taskId : "";
-  if (!isMcpTaskJobId(taskId)) {
-    return { status: 200, message: rpcError(request.id, -32602, method + " requires a valid taskId") };
+  if (!isMcpTaskMethod(method)) return null;
+  let taskId: string;
+  try { taskId = validateMcpTaskRequest(request); }
+  catch (error) {
+    if (!(error instanceof McpProtocolError)) throw error;
+    return { status: error.code === -32602 ? 200 : 400, message: rpcError(request.id, error.code, error.message, error.data) };
   }
   if (!store || !resolveCredentials) {
     return { status: 200, message: rpcError(request.id, -32603, "Task service is unavailable") };
@@ -46,58 +43,39 @@ export async function dispatchWorkerTaskOperation(
 
   try {
     const task = await store.get(taskId, authorized);
-    if (!task) return { status: 200, message: rpcError(request.id, -32000, "Task not found or not authorized") };
-    if (method === "tasks/get" && (task.status === "cancelled" || task.status === "failed")) {
-      const fields = task.status === "failed"
-        ? { ...taskView(task), error: { code: -32603, message: task.statusMessage } }
-        : taskView(task);
-      return { status: 200, message: rpcResult(request.id, completeResult(fields, serverInfo))! };
-    }
-    if (method === "tasks/get" && task.status === "completed") {
+    if (!task) return { status: 200, message: rpcError(request.id, -32602, "Task not found or not authorized") };
+    const respond = (fields: Record<string, unknown>) => ({
+      status: 200, message: rpcResult(request.id, completeResult(fields, serverInfo))!,
+    });
+    const terminal = task.status === "completed" || task.status === "failed"
+      || (task.status === "cancelled" && task.projection_version !== undefined);
+    if (method === "tasks/update" || (method === "tasks/cancel" && terminal)) return respond({});
+    if (task.status === "failed") return respond(failedTask(task));
+    if (terminal && task.status === "cancelled") return respond(taskView(task));
+    if (task.status === "completed") {
       const cached = await store.getResult(taskId, authorized);
-      if (cached) return { status: 200, message: rpcResult(request.id, completeResult({ ...taskView(task), result: cached }, serverInfo))! };
+      if (cached) return respond(completedTask(task, cached));
     }
-    if (method === "tasks/update") {
-      if (!isTaskRecord(params.inputResponses)) {
-        return { status: 200, message: rpcError(request.id, -32602, "tasks/update requires an inputResponses object") };
-      }
-      // This server does not issue client-input requests. Unknown or satisfied response keys are ignored.
-      return { status: 200, message: rpcResult(request.id, completeResult({}, serverInfo))! };
-    }
-
     const credentials = await resolveCredentials(taskId, authorized);
     if (method === "tasks/cancel") {
-      if (task.status === "completed" || task.status === "cancelled" || task.status === "failed") {
-        return { status: 200, message: rpcResult(request.id, completeResult({}, serverInfo))! };
-      }
+      // A cooperative ack cannot outrank read_job, even when it arrives last.
       await invoker({ name: "cancel_job", args: { job_id: taskId, control_key: credentials.control_key }, base, authorized, signal, requestKey });
-      await store.updateStatus(taskId, authorized, "cancelled", "Execution was cancelled.");
-      return { status: 200, message: rpcResult(request.id, completeResult({}, serverInfo))! };
+      return respond({});
     }
-
-    const raw = await invoker({ name: "read_job", args: { job_id: taskId, recovery_key: credentials.recovery_key }, base, authorized, signal, requestKey });
-    const job = taskObject(raw);
-    const jobStatus = String(job.status || "").toLowerCase();
-    const status = taskStatusForJob(jobStatus);
-    if (!status) return { status: 200, message: rpcError(request.id, -32603, "Managed task returned an unknown execution state") };
-    const taskResult = status === "completed" ? textToolResult(raw, !isSuccessfulJobStatus(jobStatus), serverInfo) : undefined;
-    const updated = await store.updateStatus(taskId, authorized, status, statusMessageFor(job, status), taskResult);
-    if (!updated) return { status: 200, message: rpcError(request.id, -32000, "Task not found or not authorized") };
-    const result: Record<string, unknown> = taskView(updated);
-    if (updated.status === "completed") {
-      const cached = await store.getResult(taskId, authorized);
-      if (cached) result.result = cached;
-      else if (taskResult && status === "completed") result.result = taskResult;
-      else {
-        const refreshed = await invoker({ name: "read_job", args: { job_id: taskId, recovery_key: credentials.recovery_key }, base, authorized, signal, requestKey });
-        const refreshedStatus = String(taskObject(refreshed).status || "").toLowerCase();
-        if (taskStatusForJob(refreshedStatus) !== "completed") {
-          return { status: 200, message: rpcError(request.id, -32603, "Task completed but its result is not yet available") };
-        }
-        result.result = textToolResult(refreshed, !isSuccessfulJobStatus(refreshedStatus), serverInfo);
-      }
-    }
-    return { status: 200, message: rpcResult(request.id, completeResult(result, serverInfo))! };
+    const poll = async () => projectTaskSnapshot(task, await invoker({
+      name: "read_job", args: { job_id: taskId, recovery_key: credentials.recovery_key }, base, authorized, signal, requestKey,
+    }), serverInfo);
+    const snapshot = await poll();
+    const updated = await store.updateStatus(taskId, authorized, snapshot.status, statusMessageFor(snapshot.job, snapshot.status), snapshot.result);
+    if (!updated) return { status: 200, message: rpcError(request.id, -32602, "Task not found or not authorized") };
+    if (updated.status === "failed") return respond(failedTask(updated));
+    if (updated.status !== "completed") return respond(taskView(updated));
+    const cached = await store.getResult(taskId, authorized);
+    if (cached) return respond(completedTask(updated, cached));
+    // A concurrent terminal poll may have won while this poll was still working.
+    const result = snapshot.result ?? (await poll()).result;
+    if (!result || !(await store.get(taskId, authorized))) throw new Error("Task result unavailable");
+    return respond(completedTask(updated, result));
   } catch (error) {
     if (method === "tasks/get" && error instanceof WorkerToolError && error.code === "not_found") {
       const message = "Managed-job result is unavailable; the task result could not be recovered.";
@@ -112,9 +90,27 @@ export async function dispatchWorkerTaskOperation(
         // Preserve the original operation error if terminal task-state persistence also fails.
       }
     }
-    return { status: 200, message: rpcError(request.id, -32000, "Task operation failed", publicWorkerToolError(error)) };
+    if (error instanceof WorkerToolError && error.code === "not_found") {
+      return { status: 200, message: rpcError(request.id, -32602, "Task not found or not authorized") };
+    }
+    return { status: 200, message: rpcError(request.id, -32603, "Task operation failed", publicWorkerToolError(error)) };
   }
 }
+
+function failedTask(task: McpTaskRecord) {
+  return { ...taskView(task), error: { code: -32603, message: task.statusMessage } };
+}
+
+function completedTask(task: McpTaskRecord, result: Record<string, unknown>) {
+  // Earlier rows had no tool provenance and could mark recovery cleanup successful.
+  const job = taskObject(result.structuredContent);
+  if (!task.source_tool && taskStatusForJob(job) === "completed") {
+    return { ...taskView(task), statusMessage: statusMessageFor(job, "completed"),
+      result: { ...result, isError: !isSuccessfulJobStatus(job) } };
+  }
+  return { ...taskView(task), result };
+}
+
 const RECOVERY_KEY = /^mcp_jr_[A-Za-z0-9_-]{43}$/;
 
 const CONTROL_KEY = /^mcp_jc_[A-Za-z0-9_-]{43}$/;
@@ -135,12 +131,13 @@ export async function createWorkerTaskSeed(input: {
   if (!supportsMcpTasks(input.clientCapabilities) || !isMcpTaskAugmentedTool(input.name)) return null;
   const result = taskObject(input.result);
   const taskId = isMcpTaskJobId(result.job_id) ? result.job_id : "";
-  if (!taskId || !isSeedableTaskJobStatus(result.status)
+  if (!taskId || result.accepted !== true || !isSeedableTaskJobStatus(result.status)
+    || (result.source_tool !== undefined && result.source_tool !== input.name)
     || typeof result.recovery_key !== "string" || !RECOVERY_KEY.test(result.recovery_key)
     || typeof result.control_key !== "string" || !CONTROL_KEY.test(result.control_key)) return null;
   const credentials = await input.resolveCredentials(taskId, input.authorized);
   if (credentials.recovery_key !== result.recovery_key || credentials.control_key !== result.control_key) return null;
-  const record = await input.store.create(taskId, input.authorized, input.now);
+  const record = await input.store.create(taskId, input.authorized, input.now, input.name);
   return record ? taskView(record) : null;
 }
 type Storage = Pick<DurableObjectStorage, "get" | "put" | "delete" | "transaction">;
@@ -187,8 +184,4 @@ export function taskView(task: McpTaskRecord): Record<string, unknown> {
 
 export function taskObject(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
-}
-
-export function isTaskRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }

@@ -70,10 +70,13 @@
       );
       return { action: "new", ...publicTab(tab) };
     }
+    if (action === "activate") state.activationPhase = "before_activation";
     const tab = await chrome.tabs.get(params.tabId);
     throwIfCancelled(state);
     if (action === "activate") {
+      state.activationPhase = "activation_attempted";
       const activated = await invokeBrowserMutation(() => chrome.tabs.update(tab.id, { active: true }), "during activate_tab", "browser tab mutation");
+      state.activationPhase = "activated";
       throwIfCancelled(state);
       if (!Number.isInteger(activated?.windowId) || activated.windowId < 1) {
         throw new Error("browser tab activation completed but its current window is unavailable before focus; inspect tabs before retrying");
@@ -89,7 +92,9 @@
         throw new Error("browser tab activation completed but the target tab was no longer active before focus; inspect tabs before retrying");
       }
       const focusWindowId = focusTarget.windowId;
+      state.activationPhase = "focus_attempted";
       await invokeBrowserMutation(() => chrome.windows.update(focusWindowId, { focused: true }), "during focus_window", "browser tab mutation");
+      state.activationPhase = "focused";
       let settled;
       try { settled = await chrome.tabs.get(tab.id); }
       catch { throw new Error("browser tab activation and window focus completed but the target tab could not be verified; inspect tabs before retrying"); }

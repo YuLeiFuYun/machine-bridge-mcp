@@ -4,6 +4,8 @@ import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { toolCatalogDigest, assertToolSchemaContract, readToolSchemaBaselines } from "../scripts/lib/release.mjs";
+import { workerCatalogForRole } from "../src/worker/mcp/tool-authority.ts";
+import { CODE_MODE_SDK_RESOURCE_URI, readHelpResource } from "../src/shared/help-resources.mjs";
 import { CORE_CORNERSTONE_TOOL_NAMES, PROGRESSIVE_TOOL_GROUPS } from "../src/shared/tool-groups.mjs";
 import { MAX_TOOL_SELECTION_TEXT_CHARACTERS, toolSelectionText } from "../src/local/runtime/call-registry.mjs";
 import toolSecurityContract from "../src/shared/tool-security-contract.json" with { type: "json" };
@@ -18,27 +20,50 @@ const metadata = JSON.parse(await readFile(new URL("../src/shared/server-metadat
 // Budget the final, tagged projections; raw JSON alone misses Worker augmentation.
 const hostedTools = [serverInfoTool, jobMonitorRenderTool, jobMonitorClaimTool, jobMonitorReadTool, ...workspaceTools];
 const finalLocalTools = toolsForPolicy(policyProfile("full")).map((tool) => tagToolSchemaGeneration(tool, Number(metadata.toolSchemaGeneration)));
-assert(Buffer.byteLength(JSON.stringify(finalLocalTools)) <= 112800, "final local catalog exceeded its byte budget");
-assert(Buffer.byteLength(JSON.stringify(hostedTools)) <= 139400, "final hosted catalog exceeded its byte budget");
-assert(hostedTools.reduce((sum, tool) => sum + tool.description.length, 0) <= 62000,
+assert(Buffer.byteLength(JSON.stringify(finalLocalTools)) <= 106_000, "final local catalog exceeded its byte budget");
+assert(Buffer.byteLength(JSON.stringify(hostedTools)) <= 133_000, "final hosted catalog exceeded its byte budget");
+assert(hostedTools.reduce((sum, tool) => sum + tool.description.length, 0) <= 41_000,
   "final hosted descriptions exceeded their character budget");
-assert(hostedTools.every((tool) => tool.description.length <= 5800), "one hosted description exceeded its character budget");
+assert(hostedTools.every((tool) => tool.description.length <= 2_400), "one hosted description exceeded its character budget");
 const appOnly = hostedTools.filter((tool) => {
   const visibility = tool._meta?.ui?.visibility;
   return Array.isArray(visibility) && new Set(visibility).has("app") && !new Set(visibility).has("model");
 });
 strictAssert.deepEqual(appOnly.map((tool) => tool.name).sort(), ["claim_job_monitor", "read_job_monitor"],
   "app-only job-monitor visibility drifted");
+// Compare the published signatures, not just their source definitions. Reading
+// a narrower role after owner must not reuse either the tool list or the SDK.
+for (const role of ["owner", "operator", "editor", "reviewer"]) {
+  for (const native of [true, false]) {
+    const view = workerCatalogForRole(role, native);
+    const signatures = new Map(Array.from(readHelpResource(CODE_MODE_SDK_RESOURCE_URI, view.tools)
+      .matchAll(/^  function (\w+)\(.*?\): Promise<(.+)>;$/gm), (match) => [match[1], match[2]]));
+    strictAssert.deepEqual([...signatures.keys()], view.names);
+    if (role !== "owner") {
+      strictAssert.equal(signatures.has("start_job"), false);
+      continue;
+    }
+    for (const tool of ["exec_command", "run_process", "run_local_command", "start_job", "stage_job"]) {
+      strictAssert.match(signatures.get(tool), /\brecovery_key\?: string/);
+      strictAssert.match(signatures.get(tool), /\bcontrol_key\?: string/);
+    }
+    const read = signatures.get("read_job");
+    strictAssert.match(read, /\bmain_outcome: string/);
+    strictAssert.match(read, /\bresult\?: Record<string, unknown>/);
+    strictAssert.doesNotMatch(read, /\b(?:control_key|recovery_key)\b/);
+    strictAssert.equal(/\bui_monitor_claimed\?: boolean/.test(read), native);
+    strictAssert.match(signatures.get("cancel_job"), /\bcancellation_outcome: string/);
+  }
+}
 const outputContract = JSON.parse(await readFile(new URL("./fixtures/tool-output-contract.json", import.meta.url), "utf8"));
 const JSON_SCHEMA_TYPES = new Set(["object", "array", "string", "number", "integer", "boolean", "null"]);
 const taggedTool = tagToolSchemaGeneration({ description: "Example tool." }, 49);
 assert(taggedTool.description === "Example tool. Tool schema generation 49.", "tool schema generation marker is missing or malformed");
 assert(tagToolSchemaGeneration(taggedTool, 49) === taggedTool, "tool schema generation tagging is not idempotent");
 const activationSchema = catalog.find((tool) => tool.name === "resolve_task_capabilities").inputSchema.properties.activate_tool_groups.items;
-assert(JSON.stringify([...activationSchema.enum].sort()) === JSON.stringify(Object.keys(PROGRESSIVE_TOOL_GROUPS).sort()), "progressive group schema drifted from implementation");
-assert(CORE_CORNERSTONE_TOOL_NAMES.has("resolve_task_capabilities"), "progressive discovery entry point is hidden");
+assert(JSON.stringify([...activationSchema.enum].sort()) === JSON.stringify(Object.keys(PROGRESSIVE_TOOL_GROUPS).sort()), "legacy activation syntax no longer matches group metadata");
+assert(CORE_CORNERSTONE_TOOL_NAMES.has("resolve_task_capabilities"), "tool resolver is missing from the core metadata");
 const groupedNames = new Set([...CORE_CORNERSTONE_TOOL_NAMES, ...Object.values(PROGRESSIVE_TOOL_GROUPS).flat()]);
-assert(catalog.every((tool) => groupedNames.has(tool.name)), "a tool cannot be discovered through any progressive group");
 const policyContract = JSON.parse(await readFile(new URL("../src/shared/policy-contract.json", import.meta.url), "utf8"));
 assert(policyContract.defaultProfile === "full", "default policy profile is an explicit full-authority product contract and must not be narrowed incidentally");
 assert(metadata.name === "machine-bridge-mcp", "shared server name is invalid");
@@ -64,13 +89,10 @@ assert(metadata.instructions.some((line) => [
   "user explicitly requested a checkpoint",
 ].every((fragment) => line.includes(fragment))),
 "shared instructions replaced observed continuation boundaries with an assumed deadline");
-// `instructions` is re-sent at the start of every session, so its size is a per-session context
-// cost rather than a documentation detail. The ceiling keeps growth deliberate: at the time it
-// was set, only ~545 of these characters also appeared in a tool description, so most of this
-// text is unique operating contract that cannot be trimmed without deciding which rule to drop.
+// Shared instructions affect every session, even when discovery returns a narrow role.
 const instructionCharacters = MCP_INSTRUCTIONS.length;
-assert(instructionCharacters <= 32_000,
-  `shared server instructions grew to ${instructionCharacters} characters; the per-session budget is 32,000`);
+assert(instructionCharacters <= 5_000,
+  `shared server instructions grew to ${instructionCharacters} characters; the per-session budget is 5,000`);
 const workerSource = await readFile(new URL("../src/worker/index.ts", import.meta.url), "utf8");
 const workerCatalogSource = await readFile(new URL("../src/worker/mcp/tool-catalog.ts", import.meta.url), "utf8");
 const workerMcpConfigSource = await readFile(new URL("../src/worker/room/server-info.ts", import.meta.url), "utf8");
@@ -89,8 +111,8 @@ const securityNames = Object.keys(toolSecurityContract.tools || {});
 assert(JSON.stringify([...securityNames].sort()) === JSON.stringify([...names].sort()), "static tool security contract must have exact catalog parity");
 const descriptionCharacters = catalog.reduce((sum, tool) => sum + tool.description.length, 0);
 const longestDescription = Math.max(...catalog.map((tool) => tool.description.length));
-assert(descriptionCharacters <= 38_200, `tool descriptions grew to ${descriptionCharacters} characters; reduce prose or deliberately re-baseline the 38,200-character budget`);
-assert(longestDescription <= 3_300, `one tool description grew to ${longestDescription} characters; the per-tool budget is 3,300`);
+assert(descriptionCharacters <= 24_000, `tool descriptions grew to ${descriptionCharacters} characters; reduce prose or deliberately re-baseline the 24,000-character budget`);
+assert(longestDescription <= 1_500, `one tool description grew to ${longestDescription} characters; the per-tool budget is 1,500`);
 assert(names[0] === "server_info", "server_info must remain the first catalog tool");
 assert(JSON.stringify(names) === JSON.stringify(allToolNames()), "runtime tool inventory differs from catalog");
 assert(JSON.stringify([...runtimeToolHandlerNames()].sort()) === JSON.stringify([...names].sort()), "local runtime handler inventory differs from catalog");
@@ -265,17 +287,8 @@ for (const tool of catalog) {
     `read-only tool ${tool.name} claims destructive side effects`);
 }
 
-// Progressive sessions start with the cornerstone set and can only reach tools that belong
-// to a group. A tool in neither place is invisible to every progressive client.
-const groupedToolNames = new Set(Object.values(PROGRESSIVE_TOOL_GROUPS).flat());
-const catalogToolNames = new Set(catalog.map((tool) => tool.name));
-for (const tool of catalog) {
-  strictAssert.ok(CORE_CORNERSTONE_TOOL_NAMES.has(tool.name) || groupedToolNames.has(tool.name),
-    `tool ${tool.name} is unreachable in progressive mode: it is neither core nor in a tool group`);
-}
-for (const name of groupedToolNames) {
-  strictAssert.ok(catalogToolNames.has(name), `a progressive tool group lists unknown tool ${name}`);
-}
+// Groups remain selection metadata, not a second discovery mode.
+strictAssert.deepEqual(groupedNames, unique, "unknown tool in core or group metadata");
 
 // The delegated-process sandbox can only be reached by a non-owner account that can start a
 // process. Today every such tool is owner-only, so the sandbox is policy-unreachable; this

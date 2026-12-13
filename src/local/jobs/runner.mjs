@@ -1,45 +1,34 @@
-import { execFileSync, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
-import { chmodSync, lstatSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { spawn } from "node:child_process";
+import { basename, dirname, join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { executionEnv } from "../process/shell-exec.mjs";
-import { isStrictChildPath } from "../../shared/path-containment.mjs";
+import { materializeJobInputs, prepareStepInputs } from "./runner-inputs.mjs";
+import { recoverIsolatedWorktree, resetRecoveredInputs, setupIsolatedWorktree, withIsolatedWorktreePlan } from "./runner-worktree.mjs";
+import { JobCancelledError, StepFailure, classifyError, classifyErrorReason, runCleanupSteps, runRecordedStep } from "./step-outcome.mjs";
+import { assertSupportedManagedJobPlan } from "./plan-compatibility.mjs";
 import { attachChildProcessSettlement, childExitedBeforeTimeout } from "../process/settlement.mjs";
 import { terminateProcessTreeWithEscalation } from "../process/tree-facade.mjs";
 import { removeOwnedJsonFileSync, replaceFileAtomicallySync } from "../core/exclusive-file.mjs";
 import { createMonotonicDeadline } from "../core/timing.mjs";
 import { currentProcessStartTimeMs, processState } from "../process/identity.mjs";
-import { ensureOwnerOnlyDirectorySync, readBoundedRegularFileSync } from "../core/secure-file.mjs";
-import { cleanupIsolatedWorktreeDir, inspectGitWorktreeRoot, managedJobCancellationRequested, MANAGED_JOB_ID, sanitizedGitEnv, worktreeGitBaseArgs } from "./directory.mjs";
+import { readBoundedRegularFileSync } from "../core/secure-file.mjs";
+import { cleanupIsolatedWorktreeDir, managedJobCancellationRequested, MANAGED_JOB_ID } from "./directory.mjs";
 import { clearManagedJobActiveChild, managedJobActiveChildFile, managedJobActiveChildRecoveryReady, publishManagedJobActiveChild, terminateManagedJobActiveChild } from "./execution.mjs";
 import { assertManagedJobPlanIntegrity, createManagedJobResourceContext } from "./projection.mjs";
-import { managedJobResourcePathVariants, redactManagedJobOutput } from "./redaction.mjs";
-import { dependencyFailureDetails, ManagedJobDependencyError, managedJobRunnerDependencyState, waitForManagedJobDependencyGate } from "./dependencies.mjs";
+import { redactManagedJobOutput } from "./redaction.mjs";
+import { dependencyFailureDetails, managedJobRunnerDependencyState, waitForManagedJobDependencyGate } from "./dependencies.mjs";
 import { MacosIdleSleepAssertion } from "../core/idle-sleep-assertions.mjs";
 import relayContract from "../../shared/relay-contract.json" with { type: "json" };
-import { ACTIVE_JOB_STATES, isTerminalManagedJobStatus, managedJobFinalStatus, persistManagedJobTerminal } from "./terminal-base.mjs";
+import { ACTIVE_JOB_STATES, isTerminalManagedJobStatus, managedJobMainOutcome, managedJobFinalStatus, commitManagedJobResult } from "./terminal-base.mjs";
 import { sanitizeLogText } from "../core/log.mjs";
 import { confirmRunnerClaim, exactManagedJobRunnerPid, exactManagedJobRunnerTime } from "./runner-claim.mjs";
 import { ResourceCoordinator } from "../process/resource-admission.mjs";
-import { acquireProcessResources, bindProcessResources, releaseProcessResources, releaseProcessResourcesQuietly } from "../process/resource-process-admission.mjs";
-
-const RESOURCE_TOKEN = /\{\{resource:([a-z][a-z0-9._-]{0,63})\}\}/g;
-
-const TEMP_TOKEN = /\{\{temp:([a-z][a-z0-9._-]{0,63})\}\}/g;
-
-const MAX_RESOURCE_BYTES = 1024 * 1024;
+import { acquireProcessResources, bindProcessResources, releaseProcessResources } from "../process/resource-process-admission.mjs";
 
 const MAX_OUTPUT_BYTES = 64 * 1024;
-
 const MAX_JOB_CAPTURE_BYTES = 256 * 1024;
-
 const MAX_HOSTED_TRANSIENT_PROCESS_CAPTURE_BYTES = Number(relayContract.maximumHostedTransientProcessCaptureBytes);
-
-const MAX_RESULT_BYTES = 4 * 1024 * 1024;
-
 const MAX_STATUS_BYTES = 256 * 1024;
-
 const RECOVERY_LOCK_HANDOFF_WAIT_MS = 30_000;
 
 const FATAL_IDENTITY_FIELDS = [
@@ -47,34 +36,12 @@ const FATAL_IDENTITY_FIELDS = [
   "owner_account_version", "owner_client_id", "owner_family_id",
 ];
 
-class JobCancelledError extends Error {
-  constructor() {
-    super("job cancellation requested");
-    this.name = "JobCancelledError";
-  }
-}
-
 let jobDir = "", recover = false, recoveryLockToken = "", launchToken = "";
-
-let planFile = "", statusFile = "", resultFile = "", cancelFile = "";
-
-let runtimeDir = "", resourcesDir = "", temporaryFilesDir = "";
-
+let planFile = "", statusFile = "", cancelFile = "", runtimeDir = "";
 let runnerPidFile = "", activeChildFile = "", RUNNER_PROCESS_STARTED_AT = "";
-
-let initial = null;
-
-let activeChild = null;
-
-let activeChildCancellationAware = false;
-
-let activeChildTermination = null;
-
+let initial = null, runnerClaimConfirmed = false, jobIdleSleepAssertion = null;
+let activeChild = null, activeChildCancellationAware = false, activeChildTermination = null;
 let cancelRequested = false;
-
-let runnerClaimConfirmed = false;
-
-let jobIdleSleepAssertion = null;
 
 try {
   const options = parseArgs(process.argv.slice(2));
@@ -89,11 +56,8 @@ try {
   delete process.env.MBM_RUNNER_LAUNCH_TOKEN;
   planFile = join(jobDir, "plan.json");
   statusFile = join(jobDir, "status.json");
-  resultFile = join(jobDir, "result.json");
   cancelFile = join(jobDir, "cancel");
   runtimeDir = join(jobDir, "runtime");
-  resourcesDir = join(runtimeDir, "resources");
-  temporaryFilesDir = join(runtimeDir, "files");
   runnerPidFile = join(jobDir, "runner.pid");
   activeChildFile = managedJobActiveChildFile(jobDir);
   RUNNER_PROCESS_STARTED_AT = new Date(currentProcessStartTimeMs()).toISOString();
@@ -110,6 +74,10 @@ try {
     jobIdleSleepAssertion = new MacosIdleSleepAssertion({ logger: managedJobIdleSleepLogger() });
     jobIdleSleepAssertion.acquire();
   }
+  let plan, syntaxError;
+  try { plan = readJson(planFile, 1024 * 1024); }
+  catch (error) { if (!(error instanceof SyntaxError)) throw error; syntaxError = error; }
+  if (!syntaxError) assertSupportedManagedJobPlan(plan);
   if (recover) {
     await terminateManagedJobActiveChild(activeChildFile);
     await releaseRecoveryClaim();
@@ -117,7 +85,7 @@ try {
     throw new Error("managed job cannot start while prior active child ownership remains unsettled");
   }
   runnerClaimConfirmed = true;
-  const plan = readJson(planFile, 1024 * 1024);
+  if (syntaxError) throw syntaxError;
   assertManagedJobPlanIntegrity(plan, initial);
   await main(plan, initial, resourceCoordinator);
 } catch (error) {
@@ -155,31 +123,24 @@ async function main(plan, initial, resourceCoordinator) {
   };
   writeJson(statusFile, status, MAX_STATUS_BYTES);
 
-  const mainResults = [];
-  const cleanupResults = [];
+  const mainResults = [], cleanupResults = [];
   const captureLimitBytes = managedJobCaptureLimit(initial);
   const captureBudget = { remaining: captureLimitBytes };
-  let mainError = null;
-  let cleanupError = null;
-  let activePlan = plan;
-  let isolatedWorktreeDir = "";
-  let worktreePrepared = false;
-  const resourceContext = createManagedJobResourceContext(() => {
-    const value = materializeResources(plan.resources || {});
-    value.temporaryPaths = materializeTemporaryFiles(plan.temporary_files || []);
-    return value;
-  });
+  let mainError = null, cleanupError = null;
+  let activePlan = plan, isolatedWorktreeDir = "", worktreePrepared = false, blocked = false;
+  const resourceContext = createManagedJobResourceContext(() => materializeJobInputs(plan, runtimeDir));
 
   try {
     if (recover) {
+      blocked = true;
+      resetRecoveredInputs(runtimeDir, plan.isolated_worktree === true);
       if (plan.isolated_worktree === true) {
         isolatedWorktreeDir = join(runtimeDir, "worktree");
-        const restored = recoverIsolatedWorktree(plan.workspace, isolatedWorktreeDir, runtimeDir);
-        if (restored) {
-          activePlan = withIsolatedWorktreePlan(plan, restored, plan.workspace);
-          worktreePrepared = true;
-        }
+        const restored = recoverIsolatedWorktree(plan.workspace, isolatedWorktreeDir, runtimeDir, initial.worktree_identity);
+        activePlan = withIsolatedWorktreePlan(plan, restored);
+        worktreePrepared = true;
       }
+      blocked = false;
       resourceContext.ensure();
     } else {
       await waitForManagedJobDependencyGate({
@@ -194,51 +155,50 @@ async function main(plan, initial, resourceCoordinator) {
       if (plan.isolated_worktree === true) {
         isolatedWorktreeDir = join(runtimeDir, "worktree");
         const setup = setupIsolatedWorktree(plan.workspace, isolatedWorktreeDir, runtimeDir);
-        activePlan = withIsolatedWorktreePlan(plan, setup.effectiveWorktreeWorkspace, plan.workspace);
+        activePlan = withIsolatedWorktreePlan(plan, setup.effectiveWorktreeWorkspace);
+        status.worktree_identity = setup.identity;
         worktreePrepared = true;
       }
       resourceContext.ensure();
       for (let index = 0; index < activePlan.steps.length; index += 1) {
         if (isCancellationRequested()) throw new JobCancelledError();
         updateStatus(status, { status: "running", current_phase: "steps", current_step: index });
-        const result = await runStep(activePlan.steps[index], index, "steps", activePlan, resourceContext.value, true, captureBudget, status, resourceCoordinator);
-        mainResults.push(result);
-        if (result.timed_out && !activePlan.steps[index].allow_failure) throw new Error(`step ${index + 1} timed out`);
-        if (result.code !== 0 && !activePlan.steps[index].allow_failure) throw new Error(`step ${index + 1} exited ${result.code}`);
+        const step = activePlan.steps[index];
+        const outcome = await runRecordedStep({
+          step, index, phase: "steps", results: mainResults,
+          run: () => runStep(step, index, "steps", activePlan, resourceContext.value, true, captureBudget, status, resourceCoordinator),
+        });
+        blocked = outcome.block;
+        if (outcome.error) throw outcome.error;
       }
     }
   } catch (error) {
     mainError = error;
   } finally {
-    updateStatus(status, { status: "cleaning", current_phase: recover ? "recovery-cleanup" : "finally_steps", current_step: null });
-    try {
-      if (activePlan.finally_steps.length > 0 && plan.isolated_worktree === true && !worktreePrepared) {
-        cleanupError ||= new Error("isolated worktree is unavailable; skipping cleanup steps rather than running in live workspace");
-      } else {
-        if (activePlan.finally_steps.length > 0 && !resourceContext.attempted) resourceContext.ensure();
-        for (let index = 0; index < activePlan.finally_steps.length; index += 1) {
-          updateStatus(status, { status: "cleaning", current_phase: recover ? "recovery-cleanup" : "finally_steps", current_step: index });
-          const result = await runStep(activePlan.finally_steps[index], index, "finally_steps", activePlan, resourceContext.value, false, captureBudget, status, resourceCoordinator);
-          cleanupResults.push(result);
-          if (result.timed_out && !activePlan.finally_steps[index].allow_failure && !cleanupError) cleanupError = new Error(`cleanup step ${index + 1} timed out`);
-          if (result.code !== 0 && !activePlan.finally_steps[index].allow_failure && !cleanupError) cleanupError = new Error(`cleanup step ${index + 1} exited ${result.code}`);
-        }
-      }
-    } catch (error) {
-      cleanupError ||= error;
-    } finally {
-      if (isolatedWorktreeDir) cleanupIsolatedWorktreeDir(isolatedWorktreeDir, plan.workspace, runtimeDir);
+    status.main_outcome = recover ? managedJobMainOutcome(initial)
+      : mainError instanceof JobCancelledError ? "cancelled" : mainError ? "failed" : "succeeded";
+    const phase = { status: "cleaning", current_phase: recover ? "recovery-cleanup" : "finally_steps" };
+    try { updateStatus(status, { ...phase, current_step: null }); }
+    catch (error) { cleanupError = new StepFailure("status_update_failed", error); }
+    blocked ||= plan.isolated_worktree === true && !worktreePrepared;
+    if (activePlan.finally_steps.length && !blocked && !resourceContext.attempted) {
+      try { resourceContext.ensure(); }
+      catch (error) { cleanupError ||= error; }
     }
+    if (blocked && activePlan.finally_steps.length) cleanupError ||= new StepFailure("cleanup_blocked", null, { block: true });
+    const failure = await runCleanupSteps(activePlan.finally_steps, cleanupResults, (step, index) => {
+      updateStatus(status, { ...phase, current_step: index });
+      // Missing redaction inputs cannot safely produce captured output. A step
+      // requiring a missing input still fails individually before admission.
+      const prepared = resourceContext.value.sourcePaths ? step : { ...step, capture_output: "discard" };
+      return runStep(prepared, index, "finally_steps", activePlan, resourceContext.value, false, captureBudget, status, resourceCoordinator);
+    }, blocked);
+    cleanupError ||= failure;
+    if (worktreePrepared) cleanupIsolatedWorktreeDir(isolatedWorktreeDir, plan.workspace, runtimeDir);
   }
 
-  let cancellationMarker = false;
-  try { cancellationMarker = managedJobCancellationRequested(cancelFile); }
-  catch (error) {
-    mainError = mainError
-      ? new AggregateError([mainError, error], "managed job failed and cancellation state could not be verified")
-      : error;
-  }
-  const cancelled = mainError instanceof JobCancelledError || cancellationMarker;
+  // A late marker is intent, not evidence that work was stopped.
+  const cancelled = mainError instanceof JobCancelledError;
   const finalStatus = managedJobFinalStatus({ recover, cancelled, mainError, cleanupError });
   const mainErrorReason = classifyErrorReason(mainError);
   const cleanupErrorReason = classifyErrorReason(cleanupError);
@@ -248,81 +208,19 @@ async function main(plan, initial, resourceCoordinator) {
     job_id: status.job_id,
     name: plan.name,
     status: finalStatus,
+    main_outcome: status.main_outcome,
     steps: mainResults,
     finally_steps: cleanupResults,
     error_class: classifyError(mainError),
     cleanup_error_class: classifyError(cleanupError),
-    ...optionalReasonFields(mainErrorReason, cleanupErrorReason),
+    ...(mainErrorReason ? { error_reason: mainErrorReason } : {}),
+    ...(cleanupErrorReason ? { cleanup_error_reason: cleanupErrorReason } : {}),
     ...(dependencyFailureDetails(mainError) ? { dependency_failure: dependencyFailureDetails(mainError) } : {}),
     capture_limit_bytes: captureLimitBytes,
     capture_remaining_bytes: captureBudget.remaining,
     finished_at: new Date().toISOString(),
   };
-  const terminal = persistManagedJobTerminal({
-    statusFile, resultFile,
-    artifacts: [runtimeDir, planFile, runnerPidFile, cancelFile],
-    status: { ...status, runner_pid: process.pid, runner_process_started_at: RUNNER_PROCESS_STARTED_AT },
-    result, writeJson,
-    removeFile: (file) => rmSync(file, { recursive: true, force: true }),
-    maxStatusBytes: MAX_STATUS_BYTES, maxResultBytes: MAX_RESULT_BYTES,
-  });
-  Object.assign(status, terminal.status);
-  reportTerminalPersistenceFailure(terminal);
-}
-
-function optionalReasonFields(mainErrorReason, cleanupErrorReason) {
-  return {
-    ...(mainErrorReason ? { error_reason: mainErrorReason } : {}),
-    ...(cleanupErrorReason ? { cleanup_error_reason: cleanupErrorReason } : {}),
-  };
-}
-
-function recoverIsolatedWorktree(workspace, worktreeDir, runtimeDir) {
-  let info;
-  try {
-    info = lstatSync(worktreeDir);
-  } catch {
-    return "";
-  }
-  if (info.isSymbolicLink() || !info.isDirectory()) return "";
-  try {
-    const { relToRepoRoot } = inspectGitWorktreeRoot(workspace, { runtimeDir });
-    return relToRepoRoot ? join(worktreeDir, relToRepoRoot) : worktreeDir;
-  } catch {
-    return worktreeDir;
-  }
-}
-
-function setupIsolatedWorktree(workspace, worktreeDir, runtimeDir) {
-  const { gitCommand, repoRoot, relToRepoRoot } = inspectGitWorktreeRoot(workspace, { runtimeDir, verifyHead: true });
-  ensureOwnerOnlyDirectorySync(dirname(worktreeDir));
-  execFileSync(gitCommand, [...worktreeGitBaseArgs(), "worktree", "add", "--detach", worktreeDir, "HEAD"], {
-    cwd: repoRoot, env: sanitizedGitEnv(), encoding: "utf8", timeout: 30_000, stdio: ["ignore", "pipe", "pipe"],
-  });
-  return {
-    effectiveWorktreeWorkspace: relToRepoRoot ? join(worktreeDir, relToRepoRoot) : worktreeDir,
-  };
-}
-
-function remapStepCwd(stepCwd, workspace, worktreeDir) {
-  if (resolve(stepCwd) === resolve(workspace)) return worktreeDir;
-  if (isStrictChildPath(workspace, stepCwd)) {
-    return join(worktreeDir, relative(workspace, stepCwd));
-  }
-  return stepCwd;
-}
-
-function withIsolatedWorktreePlan(plan, effectiveWorktreeWorkspace, originalWorkspace = plan.workspace) {
-  const remap = (steps) => steps.map((step) => ({
-    ...step,
-    cwd: remapStepCwd(step.cwd, originalWorkspace, effectiveWorktreeWorkspace),
-  }));
-  return {
-    ...plan,
-    workspace: effectiveWorktreeWorkspace,
-    steps: remap(plan.steps),
-    finally_steps: remap(plan.finally_steps),
-  };
+  reportTerminalPersistenceFailure(commitManagedJobResult(jobDir, status, result, writeJson));
 }
 
 function reportTerminalDiagnostics({ mainError, mainErrorReason, cleanupError, cancelled }) {
@@ -331,8 +229,7 @@ function reportTerminalDiagnostics({ mainError, mainErrorReason, cleanupError, c
     catch { /* Last-resort diagnostics must not replace the managed job's primary failure. */ }
   }
   if (cleanupError && classifyError(cleanupError) === "resource_error") {
-    const stage = cleanupError?.details?.admission_reason || cleanupError?.details?.reason || cleanupError?.code
-      || (/resource lease/i.test(String(cleanupError?.message || "")) ? "resource_lease" : "resource_operation");
+    const stage = classifyErrorReason(cleanupError);
     try { process.stderr.write(`managed job cleanup infrastructure failure: stage=${sanitizeLogText(stage, 64)}\n`); }
     catch { /* Last-resort diagnostics must not replace the managed job's primary failure. */ }
   }
@@ -352,7 +249,6 @@ function assertLaunchState(status) {
 }
 
 function recordFatalRunnerError(error) {
-  const now = new Date().toISOString();
   try {
     process.stderr.write(`managed job runner fatal: error_class=${classifyError(error)}\n`);
   } catch { /* Last-resort diagnostics must not prevent terminal-state recovery. */ }
@@ -370,32 +266,17 @@ function recordFatalRunnerError(error) {
     reportFatalRecordSkipped("state_integrity");
     return;
   }
-  const finalStatus = recover ? "recovery_failed" : "runner_failed";
   const result = {
-    job_id: status.job_id ?? null,
-    name: status.name ?? "managed job",
-    status: finalStatus,
-    steps: [],
-    finally_steps: [],
-    error_class: classifyError(error),
-    cleanup_error_class: recover ? classifyError(error) : null,
-    finished_at: now,
+    job_id: status.job_id, name: status.name ?? "managed job",
+    status: recover ? "recovery_failed" : "runner_failed", steps: [], finally_steps: [],
+    error_class: classifyError(error), cleanup_error_class: recover ? classifyError(error) : null,
+    finished_at: new Date().toISOString(),
   };
   cleanupIsolatedWorktreeDir(join(runtimeDir, "worktree"), "", runtimeDir);
-  const terminal = persistManagedJobTerminal({
-    statusFile, resultFile,
-    artifacts: [runtimeDir, planFile, runnerPidFile, cancelFile],
-    status: {
-      ...status,
-      runner_pid: process.pid,
-      runner_process_started_at: RUNNER_PROCESS_STARTED_AT,
-      cleanup_guarantee: "best-effort-finally-and-recovery",
-    },
-    result, writeJson,
-    removeFile: (file) => rmSync(file, { recursive: true, force: true }),
-    maxStatusBytes: MAX_STATUS_BYTES, maxResultBytes: MAX_RESULT_BYTES,
-  });
-  reportTerminalPersistenceFailure(terminal);
+  reportTerminalPersistenceFailure(commitManagedJobResult(jobDir, {
+    ...status, runner_pid: process.pid, runner_process_started_at: RUNNER_PROCESS_STARTED_AT,
+    cleanup_guarantee: "best-effort-finally-and-recovery",
+  }, result, writeJson));
 }
 
 function fatalRunnerStatusIsCurrent(status, accepted) {
@@ -443,19 +324,12 @@ function managedJobIdleSleepLogger() {
 }
 
 async function runStep(step, index, phase, plan, resourceContext, cancellationAware, captureBudget, status, resourceCoordinator) {
-  const argv = step.argv.map((value) => substitute(value, plan, resourceContext));
-  const envOverrides = Object.fromEntries(Object.entries(step.env || {}).map(([key, value]) => [key, substitute(value, plan, resourceContext)]));
-  const envResourceValues = Object.fromEntries(Object.entries(step.env_resources || {}).map(([key, name]) => [key, resourceEnvValue(name, resourceContext.bytes)]));
+  const { argv, envOverrides, envResourceValues, input } = prepareStepInputs(step, plan, resourceContext, runtimeDir);
   const env = {
     ...executionEnv(plan.workspace, { fullEnv: plan.full_env === true, runtimeDir }),
     ...envOverrides,
     ...envResourceValues,
   };
-  const input = step.stdin_resource
-    ? readResourceBytes(step.stdin_resource, resourceContext.paths)
-    : step.stdin === null || step.stdin === undefined
-      ? null
-      : Buffer.from(step.stdin, "utf8");
   const started = performance.now();
   const raw = await spawnStep(argv, {
     cwd: step.cwd,
@@ -484,6 +358,7 @@ async function runStep(step, index, phase, plan, resourceContext, cancellationAw
     phase,
     name: step.name,
     command: basename(argv[0]),
+    dispatch_state: raw.dispatchState, faults: raw.faults,
     code: raw.code,
     signal: raw.signal,
     timed_out: raw.timedOut,
@@ -538,7 +413,8 @@ async function spawnStep(argv, {
         stdio: ["pipe", "pipe", "pipe"],
       });
     } catch (error) {
-      void releaseProcessResourcesQuietly(admitted.lease).then(() => rejectPromise(error));
+      void releaseProcessResources(admitted.lease).then(() => rejectPromise(error), (releaseError) =>
+        rejectPromise(new AggregateError([error, releaseError], "managed job launch and lease cleanup failed")));
       return;
     }
     activeChild = child;
@@ -557,18 +433,23 @@ async function spawnStep(argv, {
       });
       return terminationSettlement;
     };
-    activeChildTermination = terminateAndSettle;
     let resourceBindError = null; let childError = null; let activeChildClaim = null;
     try {
-      activeChildClaim = publishManagedJobActiveChild(activeChildFile, child);
+      if (child.pid) activeChildClaim = publishManagedJobActiveChild(activeChildFile, child);
     } catch (error) {
-      childError = error;
+      childError = new StepFailure("child_identity_unverified", error, { block: true });
       void terminateAndSettle();
     }
-    const resourceBinding = bindProcessResources(admitted.lease, child).catch((error) => {
-      resourceBindError = error;
+    const resourceBinding = !child.pid ? Promise.resolve() : bindProcessResources(admitted.lease, child).catch((error) => {
+      resourceBindError = new StepFailure("lease_binding_failed", error, { resource: true });
       void terminateAndSettle();
     });
+    let cancelledWhileRunning = false;
+    activeChildTermination = () => {
+      if (terminationSettlement || child.exitCode !== null || child.signalCode !== null) return;
+      cancelledWhileRunning = true;
+      void terminateAndSettle();
+    };
     let stdout = Buffer.alloc(0);
     let stderr = Buffer.alloc(0);
     let stdoutTruncated = 0;
@@ -604,12 +485,13 @@ async function spawnStep(argv, {
     });
     const settlement = attachChildProcessSettlement(child, {
       onSettle(code, signal) {
-        finish(() => {
-          if (resourceBindError) { rejectPromise(resourceBindError); return; }
-          if (childError) { rejectPromise(childError); return; }
-          if (cancellationAware && isCancellationRequested()) { rejectPromise(new JobCancelledError()); return; }
+        finish((cleanupFaults) => {
+          const dispatchState = !child.pid ? "not_started" : Number.isInteger(code) || signal ? "settled" : "dispatched_unknown";
+          const faults = [resourceBindError, childError, cancelledWhileRunning ? new JobCancelledError() : null, ...cleanupFaults].filter(Boolean);
+          if (dispatchState === "dispatched_unknown") faults.push(new StepFailure("child_outcome_unknown", null, { block: true }));
+          if (dispatchState === "not_started" && !faults.length) faults.push(new StepFailure("launch_failed", null));
           resolvePromise({
-            code: Number.isInteger(code) ? code : 1,
+            dispatchState, faults, code: Number.isInteger(code) ? code : null,
             signal: signal ? String(signal) : null,
             timedOut, resourceAdmissionMs, stdout, stderr, stdoutTruncated, stderrTruncated,
           });
@@ -618,7 +500,7 @@ async function spawnStep(argv, {
     });
     child.on("error", (error) => { childError ||= error; });
     child.stdin.on("error", (error) => {
-      childError ||= new Error("managed job child stdin delivery failed", { cause: error });
+      childError ||= new StepFailure("stdin_delivery_failed", error, { code: "execution_failed" });
       void terminateAndSettle();
     });
     if (input && input.length) child.stdin.end(input);
@@ -633,96 +515,16 @@ async function spawnStep(argv, {
       activeChild = null;
       activeChildCancellationAware = false;
       activeChildTermination = null;
+      const cleanupFaults = [];
       void resourceBinding
         .then(() => terminationSettlement || undefined)
         .then(() => releaseProcessResources(admitted.lease))
+        .catch((error) => { cleanupFaults.push(new StepFailure("lease_release_failed", error, { resource: true })); })
         .then(() => { if (activeChildClaim) clearManagedJobActiveChild(activeChildFile, activeChildClaim); })
-        .then(callback, rejectPromise);
+        .catch((error) => { cleanupFaults.push(new StepFailure("child_identity_unverified", error, { block: true })); })
+        .then(() => callback(cleanupFaults));
     }
   });
-}
-
-function materializeResources(resources) {
-  for (const name of ["home", "tmp", "cache"]) ensureOwnerOnlyDirectorySync(join(runtimeDir, name));
-  mkdirSync(resourcesDir, { recursive: true, mode: 0o700 });
-  chmodSync(resourcesDir, 0o700);
-  const paths = {};
-  const sourcePaths = {};
-  const bytes = {};
-  const redactions = {};
-  for (const [name, resource] of Object.entries(resources)) {
-    if (!resource || resource.kind !== "file") throw new Error(`unsupported resource kind: ${name}`);
-    const data = readBoundedFile(resource.path, MAX_RESOURCE_BYTES);
-    const actualHash = createHash("sha256").update(data).digest("hex");
-    if (!resource.sha256 || actualHash !== resource.sha256) throw new Error(`local resource changed after job submission: ${name}`);
-    const target = join(resourcesDir, name);
-    writeFileSync(target, data, { mode: 0o600, flag: "wx" });
-    paths[name] = target;
-    sourcePaths[name] = [...new Set([
-      ...managedJobResourcePathVariants(resource.path),
-      ...(Array.isArray(resource.pathAliases) ? resource.pathAliases.flatMap(managedJobResourcePathVariants) : []),
-    ])].sort((left, right) => right.length - left.length);
-    bytes[name] = data;
-    const patterns = [];
-    try {
-      const text = new TextDecoder("utf-8", { fatal: true }).decode(data);
-      if (text.length > 0) patterns.push(text);
-      const trimmed = text.replace(/[\r\n]+$/, "");
-      if (trimmed.length > 0 && trimmed !== text) patterns.push(trimmed);
-    } catch { /* Binary resources still use byte-level base64/hex redaction below. */ }
-    if (data.length > 0 && data.length <= 64 * 1024) {
-      patterns.push(data.toString("base64"), data.toString("base64url"), data.toString("hex"));
-    }
-    redactions[name] = [...new Set(patterns.filter((value) => value.length > 0))].sort((a, b) => b.length - a.length);
-  }
-  return { paths, sourcePaths, bytes, redactions };
-}
-
-function materializeTemporaryFiles(files) {
-  mkdirSync(temporaryFilesDir, { recursive: true, mode: 0o700 });
-  chmodSync(temporaryFilesDir, 0o700);
-  const paths = {};
-  for (const file of files) {
-    const target = join(temporaryFilesDir, file.name);
-    writeFileSync(target, file.content, { mode: file.executable ? 0o700 : 0o600, flag: "wx" });
-    paths[file.name] = target;
-  }
-  return paths;
-}
-
-function readResourceBytes(name, paths) {
-  const path = paths[name];
-  if (!path) throw new Error(`resource was not materialized: ${name}`);
-  return readBoundedFile(path, MAX_RESOURCE_BYTES);
-}
-
-function resourceEnvValue(name, bytes) {
-  const data = bytes[name];
-  if (!Buffer.isBuffer(data)) throw new Error(`resource was not materialized: ${name}`);
-  if (data.length > 64 * 1024) throw new Error(`resource is too large for an environment variable: ${name}`);
-  let value;
-  try { value = new TextDecoder("utf-8", { fatal: true }).decode(data); } catch {
-    throw new Error(`resource is not UTF-8 text for environment injection: ${name}`);
-  }
-  value = value.replace(/[\r\n]+$/, "");
-  if (value.includes("\0")) throw new Error(`resource contains a NUL byte and cannot be used as an environment variable: ${name}`);
-  return value;
-}
-
-function substitute(value, plan, context) {
-  return String(value)
-    .replaceAll("{{job:runtime}}", runtimeDir)
-    .replaceAll("{{job:workspace}}", plan.workspace)
-    .replace(RESOURCE_TOKEN, (_, name) => {
-      const path = context.paths[name];
-      if (!path) throw new Error(`resource was not materialized: ${name}`);
-      return path;
-    })
-    .replace(TEMP_TOKEN, (_, name) => {
-      const path = context.temporaryPaths[name];
-      if (!path) throw new Error(`temporary file was not materialized: ${name}`);
-      return path;
-    });
 }
 
 function updateStatus(status, changes) {
@@ -761,39 +563,15 @@ function writeJson(file, value, maxBytes) {
 }
 
 function readJson(file, maxBytes) {
-  return JSON.parse(readBoundedRegularFileSync(file, maxBytes, "managed job runner state", {
+  const bytes = readBoundedRegularFileSync(file, maxBytes, "managed job runner state", {
     verifyPathIdentity: true,
     rejectMultipleLinks: true,
-  }).toString("utf8"));
+  });
+  return JSON.parse(readBoundedFileText(bytes));
 }
 
-function readBoundedFile(file, maxBytes) {
-  return readBoundedRegularFileSync(file, maxBytes);
-}
-
-function classifyError(error) {
-  if (!error) return null;
-  if (error instanceof JobCancelledError) return "cancelled";
-  if (error instanceof ManagedJobDependencyError) return error.errorClass;
-  const message = String(error?.message || error);
-  if (/timed out/i.test(message)) return "timeout";
-  if (/permission|EACCES|EPERM/i.test(message)) return "permission_denied";
-  if (/not found|ENOENT/i.test(message)) return "not_found";
-  if (/resource/i.test(message)) return "resource_error";
-  return "execution_failed";
-}
-
-function classifyErrorReason(error) {
-  if (!error) return null;
-  if (error instanceof JobCancelledError) return "cancelled";
-  if (error instanceof ManagedJobDependencyError) return "dependency_failed";
-  const message = String(error?.message || error);
-  if (/child process identity could not be verified|active child/i.test(message)) return "child_identity_unverified";
-  if (/runner claim|ownership token|recovery lock/i.test(message)) return "runner_claim_failed";
-  if (/child stdin delivery failed/i.test(message)) return "stdin_delivery_failed";
-  if (/step \d+ timed out|cleanup step \d+ timed out/i.test(message)) return "step_timed_out";
-  if (/step \d+ exited|cleanup step \d+ exited/i.test(message)) return "step_nonzero_exit";
-  return classifyError(error);
+function readBoundedFileText(bytes) {
+  return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
 }
 
 function parseArgs(argv) {

@@ -442,6 +442,8 @@ export function hostedFileReadLimits(context) {
 
 export function formatNumberedSlice(selected, startLine, endLine) {
   const lines = selected.split(/\r?\n/);
+  // A trailing terminator closes the last returned row, not an extra numbered row.
+  if (lines.length > endLine - startLine + 1) lines.pop();
   const maxDigits = Math.max(4, String(endLine).length);
   return lines.map((line, idx) => `${String(startLine + idx).padStart(maxDigits, " ")} | ${line}`).join("\n");
 }

@@ -1,5 +1,6 @@
 // @ts-check
 import process from "node:process";
+import { growOutputStorage } from "./bounded-output.mjs";
 import { MCP_TEXT_PROJECTION_KEY } from "../../shared/result-projection.mjs";
 import { sensitiveValuePattern } from "../../shared/sensitive-value-patterns.mjs";
 import { BridgeError } from "../core/errors.mjs";
@@ -340,7 +341,7 @@ export class ProcessOutputStream {
       throw new Error("maximum retained output bytes must be a positive safe integer");
     }
     this.maximumBytes = maximum;
-    this.storage = Buffer.alloc(maximum);
+    this.storage = Buffer.alloc(0);
     this.writeOffset = 0;
     this.retainedBytes = 0;
     this.baseOffset = 0;
@@ -361,6 +362,9 @@ export class ProcessOutputStream {
   append(chunk) {
     const input = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk ?? ""));
     if (!input.length) return;
+    // A wrap is possible only after capacity reaches maximumBytes. Before
+    // then all retained bytes are contiguous, so growth preserves the offsets.
+    this.storage = growOutputStorage(this.storage, this.retainedBytes, input.length, this.maximumBytes);
     this.totalBytes += input.length;
     if (input.length >= this.maximumBytes) {
       this.storage.set(input.subarray(input.length - this.maximumBytes));

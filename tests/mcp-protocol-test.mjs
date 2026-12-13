@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { taskToolResult, taskViewForJob } from "../src/local/transport/stdio-task-projection.mjs";
+import { MCP_TASK_POLL_INTERVAL_MS, MCP_TASK_TTL_MS } from "../src/shared/mcp-task-contract.mjs";
+import { MCP_TEXT_PROJECTION_KEY } from "../src/shared/result-projection.mjs";
 import {
   MCP_HEADER_MISMATCH,
   MCP_PROTOCOL_VERSION,
@@ -35,6 +38,42 @@ const requestMeta = {
   "io.modelcontextprotocol/clientCapabilities": {},
   "io.modelcontextprotocol/clientInfo": { name: "protocol-test", version: "1" },
 };
+
+// A task view describes the durable record, not whether the last poll succeeded.
+{
+  const taskId = "job_0123456789abcdefghijklmn";
+  const createdAt = "2026-01-05T01:00:00Z";
+  const updatedAt = "2026-01-05T01:00:30Z";
+  const waiting = { status: "running", current_phase: "dependency_wait" };
+  const canonical = { ...waiting, created_at: createdAt, updated_at: updatedAt };
+  const view = taskViewForJob(canonical, taskId);
+  assert.deepEqual(view, {
+    taskId, status: "working", statusMessage: "Waiting for dependency jobs.",
+    createdAt, lastUpdatedAt: updatedAt, ttlMs: MCP_TASK_TTL_MS, pollIntervalMs: MCP_TASK_POLL_INTERVAL_MS,
+  });
+  assert.deepEqual(taskViewForJob({ ...waiting, createdAt, updatedAt }, taskId), view);
+  assert.equal(taskViewForJob({ ...waiting, createdAt }, taskId).lastUpdatedAt, createdAt);
+  assert.equal(taskViewForJob({ ...canonical, updated_at: "bad-date" }, taskId).lastUpdatedAt, createdAt);
+  for (const id of ["", null]) assert.throws(() => taskViewForJob(canonical, id), /missing its identifier/);
+  for (const job of [waiting, { ...waiting, createdAt: "bad-date" }]) {
+    assert.throws(() => taskViewForJob(job, taskId), /valid creation timestamp/);
+  }
+  assert.throws(() => taskViewForJob({ ...canonical, status: "future-state" }, taskId), /unknown execution state/);
+
+  const done = { status: "succeeded", result_persisted: true, result: { code: 0 } };
+  const reply = taskToolResult({ ...done, [MCP_TEXT_PROJECTION_KEY]: "finished" }, serverInfo);
+  assert.deepEqual(reply, completeResult({
+    content: [{ type: "text", text: "finished" }], structuredContent: done, isError: false,
+  }, serverInfo));
+  assert.notEqual(reply.structuredContent.result, done.result, "wire result aliases mutable job state");
+  for (const fields of [{ status: "recovered" }, { result_persisted: false }, { main_outcome: "unknown" }]) {
+    const job = { ...done, created_at: createdAt, ...fields };
+    assert.equal(taskViewForJob(job, taskId).status, "completed");
+    const error = taskToolResult(job, serverInfo);
+    assert.equal(error.isError, true, "completed task incorrectly promises a usable result");
+    assert.deepEqual(error.structuredContent, job);
+  }
+}
 
 const currentList = request("tools/list", { _meta: requestMeta });
 assert.equal(requestProtocolVersion(currentList), MCP_PROTOCOL_VERSION);

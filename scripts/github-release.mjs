@@ -13,7 +13,7 @@ import { runNetworkCommand } from "./network-retry.mjs";
 import { waitForSuccessfulWorkflowRun } from "./release-ci.mjs";
 import { tagSyncError } from "./lib/release.mjs";
 import { verifyCurrentReleaseAcceptance } from "./release-acceptance.mjs";
-import { stageAcceptedCandidateTarball } from "./accepted-candidate-tarball.mjs";
+import { prepublicationKey, stageAcceptedCandidateTarball, verifyPrepublicationCandidate, verifyPublicationAcceptance } from "./accepted-candidate-tarball.mjs";
 import { createHardenedNpmSession } from "./lib/npm.mjs";
 import { nestedNpmEnvironment } from "../src/local/deploy/npm.mjs";
 import { runExecutable } from "../src/local/process/shell-exec.mjs";
@@ -210,7 +210,9 @@ function releaseInfo(tag) {
 async function assertCoreSync({ requireReleaseAsset }) {
   const pkg = packageMetadata();
   const parsedVersion = parseReleaseVersion(pkg.version);
-  const acceptance = assertLocalAcceptance();
+  const acceptance = Object.hasOwn(process.env, prepublicationKey)
+    ? verifyPrepublicationCandidate(root)
+    : assertLocalAcceptance();
   if (requiresSoakForStable(pkg.version)) assertStableSoak();
   const tag = `v${pkg.version}`;
   const head = output(git, ["rev-parse", "HEAD"]);
@@ -372,6 +374,7 @@ async function publishCurrent({ prereleaseMode = false } = {}) {
   let releaseVerified = false;
   try {
     revalidateReleaseHead(releaseHead);
+    candidate.revalidate();
 
     const existingLocal = localTagCommit(tag);
     if (existingLocal && existingLocal !== releaseHead) {
@@ -389,6 +392,7 @@ async function publishCurrent({ prereleaseMode = false } = {}) {
       runNetwork(git, ["push", "origin", tag]);
     }
 
+    candidate.revalidate();
     const mutationError = ensureRelease(tag, pkg.version, candidate.path, {
       latest: !parsedVersion.prerelease,
       prerelease: parsedVersion.prerelease,
@@ -455,9 +459,11 @@ function assertStableSoak(npmCli = process.env.npm_execpath) {
   }
 }
 
-function assertLocalAcceptance(npmCli = process.env.npm_execpath) {
+function assertLocalAcceptance(npmCli) {
   try {
-    const result = verifyCurrentReleaseAcceptance(root, { npmCli });
+    const result = npmCli
+      ? verifyPublicationAcceptance(root, { npmCli })
+      : verifyCurrentReleaseAcceptance(root);
     if (!result.required) fail("GitHub release publication requires current local candidate acceptance");
     console.log(`Local candidate acceptance matches ${result.metadata.filename} (${result.metadata.shasum}).`);
     return result;

@@ -121,7 +121,9 @@ const chromeArgs = [
   `--user-data-dir=${profile}`,
 ];
 if (process.platform === "linux") chromeArgs.push("--no-sandbox", "--disable-dev-shm-usage");
-chromeArgs.push(blockedAuthorizationUrl);
+// Headless Chrome may publish its initial blank target before loading a URL
+// supplied on the command line. Drive every case on the same isolated target.
+chromeArgs.push("about:blank");
 const child = spawn(chrome, chromeArgs, {
   stdio: ["ignore", "ignore", "pipe"],
   detached: process.platform !== "win32",
@@ -143,38 +145,34 @@ const childClosed = new Promise((resolve) => {
 
 let primaryError = null;
 try {
-  const target = await waitForPageTarget(debuggingPort, () => childOutcome);
+  // The DevTools socket can be ready well before the first loopback request.
+  // Share one startup budget across target discovery and the initial navigation.
+  const startupDeadline = Date.now() + BROWSER_STARTUP_TIMEOUT_MS;
+  const target = await waitForPageTarget(debuggingPort, () => childOutcome, startupDeadline);
   const client = await createCdpClient(target.webSocketDebuggerUrl);
   try {
     await client.send("Page.enable");
     await client.send("Runtime.enable");
     await client.send("Log.enable");
-    await waitForExpression(client, "document.readyState === 'complete' && Boolean(document.getElementById('authorize'))");
-    await client.send("Runtime.evaluate", { expression: "document.getElementById('authorize').click()" });
+    await submitAuthorization(client, blockedAuthorizationUrl, Math.max(1, startupDeadline - Date.now()));
     await sleep(500);
     assert(globalCallbackHits === 0, "negative control reached the first callback under form-action 'self'");
     assert(regionalCallbackHits === 0, "negative control unexpectedly reached the regional callback");
     assert(studioCallbackHits === 0, "negative control unexpectedly reached the studio callback");
 
-    await client.send("Page.navigate", { url: firstHopOnlyAuthorizationUrl });
-    await waitForExpression(client, "document.readyState === 'complete' && Boolean(document.getElementById('authorize'))");
-    await client.send("Runtime.evaluate", { expression: "document.getElementById('authorize').click()" });
+    await submitAuthorization(client, firstHopOnlyAuthorizationUrl);
     await sleep(500);
     assert(globalCallbackHits === 1, "first-hop policy did not reach the registered callback origin");
     assert(regionalCallbackHits === 0, "first-hop-only policy unexpectedly followed the regional redirect");
     assert(studioCallbackHits === 0, "first-hop-only policy unexpectedly reached the studio callback");
 
-    await client.send("Page.navigate", { url: regionalOnlyAuthorizationUrl });
-    await waitForExpression(client, "document.readyState === 'complete' && Boolean(document.getElementById('authorize'))");
-    await client.send("Runtime.evaluate", { expression: "document.getElementById('authorize').click()" });
+    await submitAuthorization(client, regionalOnlyAuthorizationUrl);
     await sleep(500);
     assert(globalCallbackHits === 2, "regional policy did not reach the registered callback origin");
     assert(regionalCallbackHits === 1, "regional policy did not follow the consent subdomain redirect");
     assert(studioCallbackHits === 0, "regional-only policy unexpectedly followed the final Copilot Studio redirect");
 
-    await client.send("Page.navigate", { url: allowedAuthorizationUrl });
-    await waitForExpression(client, "document.readyState === 'complete' && Boolean(document.getElementById('authorize'))");
-    await client.send("Runtime.evaluate", { expression: "document.getElementById('authorize').click()" });
+    await submitAuthorization(client, allowedAuthorizationUrl);
     await waitForExpression(client, `location.origin === ${JSON.stringify(studioCallbackOrigin)} && location.pathname === '/connection/oauth/redirect'`);
     const result = await client.send("Runtime.evaluate", { expression: "location.href", returnByValue: true });
     const finalUrl = String(result.result?.result?.value ?? "");
@@ -184,9 +182,7 @@ try {
     assert(parsed.searchParams.get("state") === "test-state", "authorization state was not preserved");
 
     lastGlobalReferer = "sentinel-unset";
-    await client.send("Page.navigate", { url: handoffAuthorizationUrl });
-    await waitForExpression(client, "document.readyState === 'complete' && location.search === '?handoff=1' && Boolean(document.getElementById('authorize'))");
-    await client.send("Runtime.evaluate", { expression: "document.getElementById('authorize').click()" });
+    await submitAuthorization(client, handoffAuthorizationUrl);
     await waitForExpression(
       client,
       `location.origin === ${JSON.stringify(studioCallbackOrigin)} && location.pathname === '/connection/oauth/redirect' && new URLSearchParams(location.search).get('code') === 'handoff-code'`,
@@ -353,8 +349,7 @@ async function canOpenLoopbackFixture() {
   }
 }
 
-async function waitForPageTarget(port, childOutcome) {
-  const deadline = Date.now() + BROWSER_STARTUP_TIMEOUT_MS;
+async function waitForPageTarget(port, childOutcome, deadline) {
   while (Date.now() < deadline) {
     const outcome = childOutcome();
     if (outcome) {
@@ -416,14 +411,14 @@ async function createCdpClient(url) {
   socket.on("close", () => rejectPending(new Error("Chrome DevTools WebSocket closed")));
   socket.on("error", (error) => rejectPending(error));
   return {
-    send(method, params = {}) {
+    send(method, params = {}, timeoutMs = CDP_COMMAND_TIMEOUT_MS) {
       return new Promise((resolve, reject) => {
         const id = nextId;
         nextId += 1;
         const timer = setTimeout(() => {
           pending.delete(id);
-          reject(new Error(`Chrome DevTools command ${method} timed out after ${CDP_COMMAND_TIMEOUT_MS} ms`));
-        }, CDP_COMMAND_TIMEOUT_MS);
+          reject(new Error(`Chrome DevTools command ${method} timed out after ${timeoutMs} ms`));
+        }, timeoutMs);
         timer.unref?.();
         pending.set(id, { resolve, reject, timer });
         try { socket.send(JSON.stringify({ id, method, params })); }
@@ -436,6 +431,15 @@ async function createCdpClient(url) {
     },
     close() { socket.close(); },
   };
+}
+
+async function submitAuthorization(client, url, timeoutMs) {
+  const navigation = await client.send("Page.navigate", { url }, timeoutMs);
+  assert(!navigation.result?.errorText, `authorization fixture navigation failed: ${navigation.result?.errorText}`);
+  await waitForExpression(client,
+    `location.href === ${JSON.stringify(url)} && document.readyState === 'complete' && Boolean(document.getElementById('authorize'))`);
+  const click = await client.send("Runtime.evaluate", { expression: "document.getElementById('authorize').click()" });
+  assert(!click.result?.exceptionDetails, "authorization fixture failed to submit the expected form");
 }
 
 async function waitForExpression(client, expression) {

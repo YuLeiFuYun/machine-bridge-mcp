@@ -1,5 +1,6 @@
 import nodeAssert from "node:assert/strict";
 import { mock } from "node:test";
+import { SseFrames, SSE_WINDOW_BYTES } from "../src/worker/mcp/sse-frames.ts";
 import { createStreamedToolResponse } from "../src/worker/mcp/response-stream.ts";
 import { McpRequestCancellationRegistry } from "../src/worker/mcp/request-cancellation.ts";
 import { MCP_PROTOCOL_VERSION } from "../src/shared/mcp-protocol.mjs";
@@ -17,6 +18,10 @@ import {
   withProxyHeaders,
 } from "../src/worker/mcp/response-proxy.ts";
 
+testSynchronousPull();
+await testSlowReaderBudgets();
+await testBoundedReaderSettlement();
+await testBoundedBackingBuffers();
 await testJsonRpcStreamSettlement();
 await testJsonRpcStreamProgress();
 await testProductionProgressEnvelope();
@@ -32,9 +37,118 @@ await testUpstreamFailure();
 await testCancellationDeliveryFailure();
 await testEligibility();
 await testHeartbeatFrameBoundarySafety();
+await testSplitHeartbeatTicks();
 testAcceptNegotiation();
 testStreamProxyContractEdges();
 console.log("MCP response proxy test ok");
+
+// workerd can call pull() from enqueue(), before the enclosing start() returns.
+function testSynchronousPull() {
+  let frames;
+  let pulling = false;
+  const observed = [];
+  frames = new SseFrames({
+    desiredSize: SSE_WINDOW_BYTES,
+    enqueue(chunk) {
+      nodeAssert(frames, "first SSE frame emitted before the pull handler owned its queue");
+      observed.push(JSON.parse(new TextDecoder().decode(chunk).split("data: ")[1]).phase);
+      if (pulling) return;
+      pulling = true;
+      try { frames.drain(); } finally { pulling = false; }
+    },
+    close() { observed.push("closed"); },
+  }, [{ phase: "ack" }, { phase: "initial" }]);
+  frames.drain();
+  frames.progress({ phase: "progress" });
+  frames.finish({ phase: "terminal" });
+  nodeAssert.deepEqual(observed, ["ack", "initial", "progress", "terminal", "closed"]);
+}
+
+async function testSlowReaderBudgets() {
+  let pulls = 0;
+  const frames = 96;
+  const chunk = new TextEncoder().encode("data: " + "测".repeat(4096) + "\n\n");
+  const response = await proxyMcpResponseStream({
+    request: currentRequest(), ctx: { waitUntil() { throw new Error("normal completion was cancelled"); } },
+    bridge: { async fetch() {
+      return new Response(new ReadableStream({
+        pull(controller) {
+          pulls++;
+          controller.enqueue(chunk);
+          if (pulls === frames) controller.close();
+        },
+      }), { headers: { "content-type": "text/event-stream" } });
+    } },
+  });
+  await new Promise((resolve) => { setImmediate(resolve); });
+  nodeAssert(pulls <= 8, "slow reader drained " + pulls + " frames from the upstream");
+  nodeAssert.equal((await response.arrayBuffer()).byteLength, frames * chunk.length);
+
+  const deferred = Promise.withResolvers();
+  let progress;
+  const rpc = jsonRpcResponseStream(deferred.promise, {
+    onCancel() { throw new Error("unexpected cancellation"); }, onError: () => ({}),
+    onProgress(emit) { progress = emit; },
+  });
+  for (let i = 1; i <= 300; i++) progress({ method: "notifications/progress", params: { progress: i, message: "x".repeat(4096) } });
+  const terminal = "终".repeat(80000);
+  deferred.resolve({ id: 1, result: { terminal } });
+  const wire = await rpc.text();
+  nodeAssert((wire.match(/notifications\/progress/g) ?? []).length < 20, "slow reader accumulated unbounded progress");
+  nodeAssert(wire.endsWith(JSON.stringify({ id: 1, result: { terminal } }) + "\n\n"), "terminal data lost");
+}
+
+async function testBoundedReaderSettlement() {
+  const controller = new AbortController();
+  const retained = [];
+  const requests = [];
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const response = await proxyMcpResponseStream({
+      request: currentRequest(controller.signal),
+      ctx: { waitUntil(promise) { retained.push(promise); } },
+      bridge: { async fetch(request) {
+        requests.push(request);
+        if (mcpStreamProxyMode(request) === "cancel") return new Response(null, { status: 202 });
+        return new Response(new ReadableStream({ cancel: () => new Promise(() => {}) }),
+          { headers: { "content-type": "text/event-stream" } });
+      } },
+    });
+    let closed = false;
+    const done = response.body.getReader().read().then((event) => { closed = event.done; });
+    controller.abort("reader cleanup is stalled");
+    mock.timers.tick(Number(relayContract.streamCancelTimeoutMs));
+    await new Promise((resolve) => { setImmediate(resolve); });
+    nodeAssert(closed, "unsettled upstream reader held private cancellation open");
+    await Promise.all([done, ...retained]);
+    assertCancellationPair(requests, "stalled reader cancellation");
+  } finally { mock.timers.reset(); }
+}
+
+async function testBoundedBackingBuffers() {
+  const { SSE_WINDOW_BYTES } = await import("../src/worker/mcp/sse-frames.ts");
+  const payload = "x".repeat(3 * SSE_WINDOW_BYTES + 1);
+  const rpc = jsonRpcResponseStream(Promise.resolve({ result: payload }), {
+    onCancel() { throw new Error("unexpected cancellation"); }, onError: () => ({}),
+  });
+  const streaming = await proxyMcpResponseStream({
+    request: currentRequest(), ctx: { waitUntil() { throw new Error("unexpected cancellation"); } },
+    bridge: { async fetch() {
+      return new Response(new TextEncoder().encode(payload), { headers: { "content-type": "text/event-stream" } });
+    } },
+  });
+  for (const response of [rpc, streaming]) {
+    const reader = response.body.getReader();
+    let bytes = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      nodeAssert(value.buffer.byteLength <= SSE_WINDOW_BYTES, "queued slice retained an entire oversized buffer");
+      bytes += value.byteLength;
+    }
+    nodeAssert(bytes >= payload.length);
+  }
+}
 
 async function testJsonRpcStreamSettlement() {
   const readWithDeadline = async (reader) => {
@@ -526,6 +640,36 @@ async function testHeartbeatFrameBoundarySafety() {
   }
   assert(!/\{"jsonrpc":"2\.0",: heartbeat/.test(fullOutput), "heartbeat interleaved with an incomplete SSE message chunk");
   assert(/\{"jsonrpc":"2\.0","id":1,"result":\{"ok":true\}\}/.test(fullOutput), "reconstituted SSE message was corrupted");
+}
+
+async function testSplitHeartbeatTicks() {
+  const encoder = new TextEncoder(), decoder = new TextDecoder();
+  const tick = () => mock.timers.tick(Number(relayContract.streamHeartbeatMs));
+  mock.timers.enable({ apis: ["setInterval"] });
+  try {
+    let upstream;
+    const response = await proxyMcpResponseStream({
+      request: currentRequest(), ctx: { waitUntil() {} },
+      bridge: { async fetch(request) {
+        if (mcpStreamProxyMode(request) === "cancel") return new Response(null, { status: 202 });
+        return new Response(new ReadableStream({ start(controller) { upstream = controller; } }),
+          { headers: { "content-type": "text/event-stream" } });
+      } },
+    });
+    const reader = response.body.getReader();
+    for (const fragment of ["data: first", " rest\r\n\r", "\n"]) {
+      const next = reader.read();
+      if (fragment !== "data: first") tick();
+      upstream.enqueue(encoder.encode(fragment));
+      nodeAssert.equal(decoder.decode((await next).value), fragment, "heartbeat inserted inside a split SSE frame");
+    }
+    tick();
+    tick();
+    nodeAssert.equal(decoder.decode((await reader.read()).value), ": heartbeat\n\n");
+    upstream.close();
+    nodeAssert((await reader.read()).done, "queued redundant heartbeats for a slow client");
+    tick();
+  } finally { mock.timers.reset(); }
 }
 
 function currentRequest(signal, accept = "application/json, text/event-stream") {

@@ -1,5 +1,5 @@
 import process from "node:process";
-import os from "node:os";
+import { HOME_PATHS } from "./log-home-paths.mjs";
 import { errorCode } from "./errors.mjs";
 import { isSensitiveLogFieldName, sanitizePortableLogText } from "../../shared/log-redaction.mjs";
 
@@ -23,9 +23,6 @@ const MAX_LOG_OBJECT_KEYS = 48;
 const LEVEL_RANK = Object.freeze({ debug: 10, info: 20, success: 20, warn: 30, error: 40 });
 
 const LOCAL_PATH_KEY = /(path|paths|cwd|workspace|directory|(?:^|[_-])dir(?:$|[_-])|root|home)/i;
-
-const HOME_PATHS = [...new Set([process.env.HOME, process.env.USERPROFILE, safeHomeDirectory()].filter(value => typeof value === "string" && value.length > 1))]
-  .sort((left, right) => right.length - left.length);
 
 export function createLogger(options = {}) {
   const quiet = Boolean(options.quiet);
@@ -150,10 +147,6 @@ function sanitizeLogValue(value, key = "", seen = new WeakSet(), depth = 0) {
 
 export function sanitizeLogText(value, maxChars = MAX_LOG_MESSAGE_CHARS) {
   return sanitizePortableLogText(value, { maxChars, homePaths: HOME_PATHS });
-}
-
-function safeHomeDirectory() {
-  try { return os.homedir(); } catch { return ""; }
 }
 
 function shouldUseColor(options) {

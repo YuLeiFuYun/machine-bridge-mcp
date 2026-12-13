@@ -847,6 +847,13 @@ async function testGeminiCloudMcp({ base, nativeToken, password, ownerPassword, 
   const protocol = { "MCP-Protocol-Version": initialize.protocolVersion };
   const ready = await call(accessToken, "notifications/initialized", {}, protocol, null);
   assert(ready.status === 202 && await ready.text() === "", "Gemini initialization notification was not acknowledged");
+  const ping = await call(accessToken, "ping", {}, protocol, 73);
+  const pong = await ping.json();
+  assert(ping.status === 200 && pong.jsonrpc === "2.0" && pong.id === 73
+    && JSON.stringify(pong.result) === "{}" && !Object.hasOwn(pong, "error"),
+  "stateless 2025 ping must remain supported without native result fields");
+  const cancelled = await call(accessToken, "notifications/cancelled", { requestId: 73 }, protocol, null);
+  assert(cancelled.status === 202 && await cancelled.text() === "", "Gemini late cancellation must remain a notification");
   assert((await call(accessToken, "ping", {}, { "MCP-Protocol-Version": "2026-07-28" })).status === 400,
     "Gemini endpoint accepted a different protocol version");
   assert((await call(accessToken, "ping", {}, { ...protocol, "Mcp-Session-Id": "unexpected-session" })).status === 400,

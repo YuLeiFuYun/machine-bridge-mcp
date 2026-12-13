@@ -6,6 +6,7 @@ import test from "node:test";
 import { PERSISTENT_MEMORY_FILE, readPersistentMemory } from "../src/local/agent/agent-memory.mjs";
 import { applyUpdateHunks } from "../src/local/core/patch.mjs";
 import { BridgeError } from "../src/local/core/errors.mjs";
+import { PolicyGate, policyProfile } from "../src/local/core/policy.mjs";
 import { publicProcessToolResult } from "../src/local/process/settlement.mjs";
 import { extractWorkspaceOutline } from "../src/local/agent/symbol-outline.mjs";
 import { inspectSyntax, inspectSyntaxWarning, WorkspaceFileService } from "../src/local/files/workspace-file-service.mjs";
@@ -14,6 +15,9 @@ import { ToolExecutor, validateToolArguments } from "../src/local/runtime/tool-e
 import { MCP_TEXT_PROJECTION_KEY } from "../src/shared/result-projection.mjs";
 import { CODE_MODE_SDK_RESOURCE_URI, HELP_RESOURCES, helpResourceMimeType, readHelpResource } from "../src/shared/help-resources.mjs";
 import { CORE_CORNERSTONE_TOOL_NAMES, projectToolTypeScriptDeclarations } from "../src/shared/tool-groups.mjs";
+import { isSuccessfulJobStatus, taskStatusForJob } from "../src/shared/mcp-task-contract.mjs";
+import { managedJobDependencySucceeded } from "../src/local/jobs/dependencies.mjs";
+import { taskToolResult, taskViewForJob } from "../src/local/transport/stdio-task-projection.mjs";
 
 test("projectToolTypeScriptDeclarations projects compact TypeScript SDK signatures for Code Mode and exposes them as an MCP resource", async () => {
   const catalog = JSON.parse(await readFile(new URL("../src/shared/tool-catalog.json", import.meta.url), "utf8"));
@@ -30,6 +34,46 @@ test("projectToolTypeScriptDeclarations projects compact TypeScript SDK signatur
   const sdkResource = readHelpResource(CODE_MODE_SDK_RESOURCE_URI);
   assert.match(String(sdkResource || ""), /^declare namespace mbm \{/);
   assert.match(String(sdkResource || ""), /function browser_action\(/);
+});
+
+test("SDK declarations follow each visible inventory, even after an unrestricted read", () => {
+  const sdk = (tools) => String(readHelpResource(CODE_MODE_SDK_RESOURCE_URI, tools));
+  for (const profile of ["full", "review", "agent", "edit"]) {
+    const gate = new PolicyGate(policyProfile(profile));
+    const definitions = gate.definitions();
+    const signature = sdk(definitions);
+    assert.deepEqual(Array.from(signature.matchAll(/^\s+function (\w+)\(/gm), (m) => m[1]), gate.names());
+    definitions[0].inputSchema.properties = {};
+    assert.equal(sdk(gate.definitions()), signature, "mutable response contaminated later schema projections");
+  }
+  const group = new PolicyGate(policyProfile("review"), { toolGroups: ["git"], includeCore: false });
+  const limited = sdk(group.definitions());
+  assert.match(limited, /function git_diff\(/);
+  assert.doesNotMatch(limited, /function (git_commit|exec_command|write_file|read_file)\(/);
+  assert.doesNotMatch(sdk([]), /function \w+\(/);
+});
+
+test("a terminal task, usable business result and successful cleanup are distinct facts", () => {
+  for (const [fields, task, usable] of [
+    [{ status: "succeeded" }, "completed", true], // pre-settlement records
+    [{ status: "succeeded", main_outcome: "succeeded", result_persisted: true }, "completed", true],
+    [{ status: "succeeded", result_persisted: false }, "completed", false],
+    [{ status: "succeeded", main_outcome: "unknown" }, "completed", false],
+    [{ status: "succeeded_cleanup_failed", main_outcome: "succeeded" }, "completed", false],
+    [{ status: "recovered" }, "completed", false],
+    [{ status: "recovery_failed" }, "completed", false],
+    [{ status: "cancelled_before_start" }, "cancelled", false],
+    [{ status: "cancelled_cleanup_failed" }, "cancelled", false],
+    [{ status: "running", cancellation_requested: true }, "working", false],
+    [{ status: "cleaning", main_outcome: "succeeded" }, "working", false],
+  ]) {
+    const job = { created_at: "2026-01-01T00:00:00Z", ...fields };
+    assert.equal(taskStatusForJob(job), task);
+    assert.equal(taskViewForJob(job, "example").status, task);
+    assert.equal(isSuccessfulJobStatus(job), usable);
+    assert.equal(managedJobDependencySucceeded(job), usable);
+    if (task === "completed") assert.equal(taskToolResult(job, {}).isError, !usable);
+  }
 });
 
 test("publicProcessToolResult provides SRE diagnostics and interactive prompt stall detection", () => {

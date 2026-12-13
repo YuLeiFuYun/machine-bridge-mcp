@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { createConnection } from "node:net";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,6 +18,7 @@ import {
 
 const root = await mkdtemp(join(tmpdir(), "mbm-check-runner-test-"));
 try {
+  await checkInstalledShutdown();
   const runChecksEntry = fileURLToPath(new URL("../scripts/run-checks.mjs", import.meta.url));
   const privateMode = `ghp_${"R".repeat(36)}`;
   const topLevelFailure = spawnSync(process.execPath, [runChecksEntry, privateMode], {
@@ -284,6 +285,34 @@ if (task === "noisy-success") {
     ["tests/policy-test.mjs", "tests/markdown-test.mjs"],
   );
 
+  const scripts = JSON.parse(await readFile(new URL("../package.json", import.meta.url))).scripts;
+  for (const status of [0, 3]) {
+    const series = controlledSpawn();
+    const done = [];
+    const task = "managed-jobs:test";
+    const run = runVerificationPlan({
+      mode: "series", tasks: [task], packageScripts: scripts,
+      npmCli: fakeNpm, cwd: root, stdout: sink(), stderr: sink(),
+      taskEnvironments: new Map([[task, { NODE_V8_COVERAGE: coverageDirectory }]]),
+      spawnProcess: series.spawn, onTaskSuccess: (name) => done.push(name),
+    });
+    assert.equal(series.invocations.length, 1);
+    assert.equal(series.invocations[0].options.env.NODE_V8_COVERAGE, undefined);
+    series.finish(task, 0);
+    await turn();
+    assert.equal(series.invocations[1].options.env.NODE_V8_COVERAGE, coverageDirectory);
+    series.finish(task, status);
+    if (status) await assert.rejects(run, /verification task failed/);
+    else {
+      await turn();
+      series.finish(task, 0);
+      await run;
+    }
+    assert.deepEqual(done, status ? [] : [task]);
+    assert.deepEqual(series.invocations.map(({ args }) => args), directNodeTestFiles(task, scripts).slice(0, status ? 2 : 3).map((file) => [file]));
+    assert(series.invocations.every(({ options }) => options.shell === false));
+  }
+
   const parallel = controlledSpawn();
   const parallelOut = sink();
   const parallelRun = runVerificationPlan({
@@ -417,19 +446,19 @@ if (task === "noisy-success") {
   // one probe instead of after the rest of the plan has already run.
   assert.doesNotThrow(() => assertHostCapabilities(["privacy:check"], { platform: "linux", probe: () => null }),
     "capability preflight rejected a plan that never runs agent-workflows");
-  assert.doesNotThrow(() => assertHostCapabilities(["agent-workflows:test"], { platform: "win32", probe: () => null }),
+  assert.doesNotThrow(() => assertHostCapabilities(["test:agent"], { platform: "win32", probe: () => null }),
     "capability preflight rejected Windows, where the process-start-time probe is not required");
-  assert.doesNotThrow(() => assertHostCapabilities(["agent-workflows:test"], { platform: "linux", env: { MBM_ALLOW_AGENT_WORKFLOW_SKIP: "1" }, probe: () => null }),
+  assert.doesNotThrow(() => assertHostCapabilities(["test:agent"], { platform: "linux", env: { MBM_ALLOW_AGENT_WORKFLOW_SKIP: "1" }, probe: () => null }),
     "capability preflight ignored an explicit skip opt-in");
-  assert.doesNotThrow(() => assertHostCapabilities(["agent-workflows:test"], { platform: "linux", env: {}, probe: () => 1 }),
+  assert.doesNotThrow(() => assertHostCapabilities(["test:agent"], { platform: "linux", env: {}, probe: () => 1 }),
     "capability preflight rejected a host that can provide a process start time");
-  assert.throws(() => assertHostCapabilities(["agent-workflows:test"], { platform: "linux", env: {}, probe: () => null }),
+  assert.throws(() => assertHostCapabilities(["test:agent"], { platform: "linux", env: {}, probe: () => null }),
     /requires a host process start time/,
     "capability preflight did not fail fast on a host without /proc or ps");
   assert.throws(() => assertHostCapabilities(["self-test"], { platform: "linux", env: {}, probe: () => null }),
     /self-test requires a host process start time/,
     "capability preflight let the self-test run into an unrecoverable durable-job failure");
-  assert.throws(() => assertHostCapabilities(["agent-workflows:test", "self-test"], {
+  assert.throws(() => assertHostCapabilities(["test:agent", "self-test"], {
     platform: "linux", env: { MBM_ALLOW_AGENT_WORKFLOW_SKIP: "1" }, probe: () => null,
   }), /self-test requires a host process start time/,
   "the agent-workflows skip also excused the self-test's process-identity requirement");
@@ -528,6 +557,50 @@ function controlledGuardSpawn() {
       return child;
     },
   };
+}
+
+// Run the shipped entrypoint without the source runner. Instrument only its
+// shutdown timer, so host speed cannot determine whether the timer leaked.
+async function checkInstalledShutdown() {
+  const fixture = join(root, "installed");
+  await mkdir(join(fixture, "scripts"), { recursive: true });
+  await mkdir(join(fixture, "bin"));
+  await copyFile(new URL("../scripts/test-entry.mjs", import.meta.url), join(fixture, "scripts/test-entry.mjs"));
+  await writeFile(join(fixture, "bin/machine-mcp.mjs"), `
+    import { readFileSync } from "node:fs";
+    import { createInterface } from "node:readline";
+    for await (const line of createInterface({ input: process.stdin })) {
+      const { id } = JSON.parse(line);
+      const result = {
+        resultType: "complete", isError: false,
+        _meta: { "io.modelcontextprotocol/serverInfo": { name: "machine-bridge-mcp" } },
+        tools: [{ name: "read_file" }], structuredContent: { content: readFileSync("smoke.txt", "utf8") },
+      };
+      console.log(JSON.stringify({ id, result }));
+    }
+    if (process.env.STALL === "1") setInterval(() => {}, 1000);
+  `);
+  await writeFile(join(fixture, "monitor.mjs"), `
+    const schedule = globalThis.setTimeout;
+    let seen = false;
+    globalThis.setTimeout = (callback, delay, ...args) => {
+      if (delay !== 10_000) return schedule(callback, delay, ...args);
+      seen = true;
+      return schedule(() => {
+        if (process.env.STALL !== "1") throw new Error("shutdown timer leaked");
+        callback();
+      }, process.env.STALL === "1" ? 0 : delay);
+    };
+    process.on("exit", () => { if (!seen) process.exitCode = 9; });
+  `);
+  for (const STALL of ["0", "1"]) {
+    const run = spawnSync(process.execPath, ["--import", "./monitor.mjs", "scripts/test-entry.mjs"], {
+      cwd: fixture, env: { ...process.env, STALL }, timeout: 30_000, encoding: "utf8", windowsHide: true,
+    });
+    assert.equal(run.status, Number(STALL), run.stderr || String(run.error));
+    if (STALL === "1") assert.match(run.stderr, /"code":"timeout"/);
+    else assert.match(run.stdout, /installed package smoke passed/);
+  }
 }
 
 function turn() {

@@ -4,7 +4,7 @@ import { MAX_PROCESS_TIMEOUT_SECONDS, DEFAULT_PROCESS_OUTPUT_BYTES, MAX_PROCESS_
 import { spawn } from "node:child_process";
 import { basename } from "node:path";
 import { stat } from "node:fs/promises";
-import { BoundedOutput } from "../files/workspace-transaction.mjs";
+import { BoundedOutput } from "./bounded-output.mjs";
 import { attachChildProcessSettlement, ProcessOutputStream, processFailureMessage, publicProcessToolResult, redactSensitiveProcessOutput, processCancellationFailure, processChildErrorFailure, processPostSpawnFailure, processPreSpawnFailure, processTimeoutFailure, validateFixedProcessEnvironment } from "./settlement.mjs";
 import { executionEnv, workspaceShellCommand } from "./shell-exec.mjs";
 import { terminateProcessTreeWithEscalation } from "./tree-facade.mjs";

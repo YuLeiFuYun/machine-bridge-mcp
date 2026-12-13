@@ -330,7 +330,7 @@ async function handleMessage(ws, raw, onReady = () => {}) {
   } catch (error) {
     const boundary = globalThis.__machineBridgeBrowserErrorBoundary;
     const settlement = typeof boundary?.publicSettlement === "function" ? boundary.publicSettlement(error) : "";
-    if (!state.cancelled && !sendResponse(ws, message.id, false, null, boundary.publicError(error), "", settlement)) {
+    if (!state.cancelled && !sendResponse(ws, message.id, false, null, boundary.publicError(error), message.method, settlement, state.activationPhase)) {
       closeSocketQuietly(ws, 1011, "browser error delivery failed");
     }
   } finally {
@@ -348,9 +348,9 @@ function throwIfCancelled(state) {
   if (state.cancelled) throw new Error("browser request cancelled");
 }
 
-function sendResponse(ws, id, ok, result, error = "", method = "", settlement = "") {
+function sendResponse(ws, id, ok, result, error = "", method = "", settlement = "", phase = "") {
   if (ws.readyState !== WebSocket.OPEN) return false;
-  const payload = browserOperations().responsePayload({ id, ok, result, error, method, maxBytes: MAX_RESULT_BYTES, settlement });
+  const payload = browserOperations().responsePayload({ id, ok, result, error, method, maxBytes: MAX_RESULT_BYTES, settlement, phase });
   return sendSocketQuietly(ws, payload);
 }
 

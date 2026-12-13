@@ -1,4 +1,4 @@
-import { BoundedOutput } from "../../src/local/files/workspace-transaction.mjs";
+import { BoundedOutput } from "../../src/local/process/bounded-output.mjs";
 import { createChildProcessSettlement } from "../../src/local/process/settlement.mjs";
 
 export function waitForFixtureExit(child, timeoutMs = 10_000) {

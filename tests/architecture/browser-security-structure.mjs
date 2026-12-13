@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { MAX_TOOL_RESULT_BYTES } from "../../src/local/core/tool-result.mjs";
 import { architectureDocumentation } from "./architecture-documentation.mjs";
 import { findSemanticCalls, hasSemanticImport } from "./semantic-analyzer.mjs";
 
@@ -62,7 +63,6 @@ const browserOperationContractSource = readFileSync(join(root, "browser-extensio
 const browserOperationsSource = readFileSync(join(root, "browser-extension", "browser-operations.js"), "utf8");
 const browserComputerActionsSource = readFileSync(join(root, "browser-extension", "browser-computer-actions.js"), "utf8");
 const pageAutomationSource = readFileSync(join(root, "browser-extension", "page-automation.js"), "utf8");
-const localToolResultBoundarySource = readFileSync(join(root, "src", "local", "core", "errors.mjs"), "utf8");
 const browserRequestSettlementSource = readFileSync(join(root, "src", "local", "automation", "browser-extension-protocol.mjs"), "utf8");
 const localAutomationDocsSource = readFileSync(join(root, "docs", "LOCAL_AUTOMATION.md"), "utf8");
 const architectureDocsSource = architectureDocumentation;
@@ -181,7 +181,7 @@ if (!browserErrorBoundarySource.includes("__machineBridgeBrowserErrorBoundary")
 if (!browserOperationsSource.includes('files: ["page-automation.js"]')) {
   throw new Error("browser operations module does not inject the fixed page automation module");
 }
-if (!localToolResultBoundarySource.includes("MAX_TOOL_RESULT_BYTES = 7 * 1024 * 1024")
+if (MAX_TOOL_RESULT_BYTES !== 7 * 1024 * 1024
     || !serviceWorkerSource.includes("MAX_RESULT_BYTES = 7 * 1024 * 1024")) {
   throw new Error("local and browser-extension tool-result byte ceilings drifted apart");
 }

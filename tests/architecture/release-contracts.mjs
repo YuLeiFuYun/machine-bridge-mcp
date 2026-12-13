@@ -1,3 +1,4 @@
+import { verifyCiJobs } from "../../.github/scripts/workflow-policy-contract.mjs";
 import { assertToolSchemaContract, readToolSchemaBaselines } from "../../scripts/lib/release.mjs";
 import { COVERAGE_FIXTURE_TESTS, directNodeTestFiles } from "../../scripts/check-runner.mjs";
 import { existsSync, readFileSync } from "node:fs";
@@ -259,8 +260,8 @@ if (toolchainManifest.private !== true
     || toolchainManifest.overrides?.undici !== packageJson.overrides?.undici
     || toolchainManifest.overrides?.zod !== packageJson.overrides?.zod
     || toolchainManifest.overrides?.sharp !== packageJson.overrides?.sharp
-    || !toolchainManifest.overrides?.miniflare
-    || !toolchainManifest.overrides?.ws
+    || !toolchainManifest.overrides?.miniflare || toolchainManifest.overrides.miniflare !== packageJson.overrides?.miniflare
+    || !toolchainManifest.overrides?.ws || toolchainManifest.overrides.ws !== packageJson.dependencies?.ws
     || Object.entries(toolchainManifest.overrides || {}).some(([name, ver]) => toolchainLock.packages?.[`node_modules/${name}`]?.version !== ver)
     || !toolchainManifest.allowScripts?.[`sharp@${toolchainManifest.overrides?.sharp}`]) {
   throw new Error("private Wrangler toolchain manifest or lock lost its exact security contract");
@@ -293,6 +294,36 @@ if (packageLock.packages?.["node_modules/sharp"] && packageLock.packages["node_m
 if (packageJson.allowScripts?.[`sharp@${patchedSharpVersion}`] !== true) throw new Error("the audited Sharp lifecycle-script allowlist entry is missing");
 const resolvedWorkerdVersion = packageLock.packages?.["node_modules/workerd"]?.version;
 if (!/^1\.\d{8}\.\d+$/.test(String(resolvedWorkerdVersion || ""))) throw new Error("package-lock does not resolve an exact workerd build");
+for (const [scope, manifest, lock] of [["source", packageJson, packageLock], ["private", toolchainManifest, toolchainLock]]) {
+  const reviewed = {
+    [`esbuild@${packageLock.packages["node_modules/esbuild"].version}`]: true,
+    fsevents: false,
+    [`sharp@${patchedSharpVersion}`]: true,
+    [`workerd@${resolvedWorkerdVersion}`]: true,
+  };
+  if (Object.keys(manifest.allowScripts || {}).length !== Object.keys(reviewed).length
+      || Object.entries(reviewed).some(([key, allowed]) => manifest.allowScripts[key] !== allowed)) {
+    throw new Error(`${scope} lifecycle policy drifted from the reviewed native builds`);
+  }
+  for (const [path, entry] of Object.entries(lock.packages)) {
+    if (!path) continue;
+    if (!entry.resolved?.startsWith("https://registry.npmjs.org/") || !/^sha512-[A-Za-z0-9+/]{86}==$/.test(entry.integrity)) {
+      throw new Error(`${scope} lock lost registry/SRI provenance: ${path}`);
+    }
+    const name = path.split("node_modules/").at(-1);
+    if (entry.hasInstallScript && name !== "fsevents" && !reviewed[`${name}@${entry.version}`]) {
+      throw new Error(`${scope} lock has an unreviewed install script: ${path}`);
+    }
+  }
+}
+for (const name of [...toolchainDeps, ...Object.keys(toolchainManifest.overrides), "esbuild", "workerd"]) {
+  const path = `node_modules/${name}`;
+  for (const field of ["version", "resolved", "integrity"]) {
+    if (!toolchainLock.packages[path]?.[field] || toolchainLock.packages[path][field] !== packageLock.packages[path]?.[field]) {
+      throw new Error(`private toolchain artifact drifted from source lock: ${name} ${field}`);
+    }
+  }
+}
 const allowedWorkerdScripts = Object.entries(packageJson.allowScripts || {})
   .filter(([name, allowed]) => name.startsWith("workerd@") && allowed === true)
   .map(([name]) => name);
@@ -308,9 +339,8 @@ for (const file of ["generate-worker-types.mjs", "run-worker-dry-run.mjs", "wran
 }
 const workerTypesGeneratorSource = readFileSync(join(root, "scripts", "generate-worker-types.mjs"), "utf8");
 const workerToolCatalogSource = readFileSync(join(root, "src", "worker", "mcp", "tool-catalog.ts"), "utf8");
-const workerHostedManagedJobSchemaSource = readFileSync(join(root, "src", "worker", "mcp", "tool-catalog.ts"), "utf8");
 const sharedProtocolSource = readFileSync(join(root, "src", "shared", "mcp-protocol.mjs"), "utf8");
-const workerToolGuidanceSource = `${workerToolCatalogSource}\n${workerHostedManagedJobSchemaSource}\n${sharedProtocolSource}`;
+const workerToolGuidanceSource = `${workerToolCatalogSource}\n${sharedProtocolSource}`;
 if (workerToolCatalogSource.includes("use process sessions or managed jobs for longer work")
     || !workerToolCatalogSource.includes("split longer browser/application workflows into independently terminal calls")
     || !workerToolCatalogSource.includes("start_process only when interactive stdin or incremental process output is actually required")) {
@@ -403,16 +433,22 @@ for (const relative of ["jobs/manager.mjs", "jobs/retention.mjs", "jobs/runner.m
   }
 }
 const sharedToolCatalogSource = readFileSync(join(root, "src", "shared", "tool-catalog.json"), "utf8");
-if ((sharedToolCatalogSource.match(/\"maximum\": 21600/g) || []).length !== 4) {
-  throw new Error("stage_job/start_job schemas no longer expose the six-hour step/finally timeout ceiling");
+const toolByName = new Map(JSON.parse(sharedToolCatalogSource).map((tool) => [tool.name, tool]));
+for (const tool of ["stage_job", "start_job"]) {
+  for (const phase of ["steps", "finally_steps"]) {
+    const timeout = toolByName.get(tool).inputSchema.properties[phase].items.properties.timeout_seconds;
+    if (timeout.maximum !== 21600) throw new Error(tool + " lost the six-hour " + phase + " timeout ceiling");
+  }
 }
-if (!sharedToolCatalogSource.includes("A package script name is not implicitly registered")
-    || sharedToolCatalogSource.includes("registered command or package script")) {
-  throw new Error("run_local_command again implies that arbitrary package scripts are implicit registered commands");
+const registeredCommand = toolByName.get("run_local_command").description;
+if (!/list_local_commands.*package[.][*].*run_process/u.test(registeredCommand)
+    || /registered command or package script/u.test(registeredCommand)) {
+  throw new Error("registered-command guidance must require discovery of generated package aliases or direct argv");
 }
-if ((sharedToolCatalogSource.match(/multi-step start_job/g) || []).length < 3
-    || !sharedToolCatalogSource.includes("nonterminal progress is coalesced for at least thirty seconds by default")
-    || !sharedToolCatalogSource.includes("current_step-only churn does not wake a host call by itself")) {
+const jobHelp = readLfSource("docs", "help", "managed-jobs.md");
+if (!/multi-step job/.test(toolByName.get("start_job").description)
+    || !/multi-step start_job/.test(jobHelp)
+    || !/Nonterminal progress is coalesced for at least 30 seconds.*current_step alone does not wake/.test(jobHelp)) {
   throw new Error("hosted tool guidance lost multi-command batching or nonterminal progress anti-amplification semantics");
 }
 if (!workerTypesGeneratorSource.includes("relative(cwd, targetPath)")
@@ -622,11 +658,14 @@ for (const required of ["assertFreshFullVerificationReceipt", "full verification
 if (!localReleaseAcceptanceSource.includes("assertFreshFullVerificationReceipt(root)")) throw new Error("candidate preparation no longer consumes the frozen-tree full verification receipt");
 const coverageRunnerSource = readFileSync(join(root, "scripts", "coverage-check.mjs"), "utf8");
 const coverageCheckRunnerSource = readFileSync(join(root, "scripts", "check-runner.mjs"), "utf8");
-for (const required of ["MBM_CHECK_FULL_COVERAGE_CONTEXT", "producer_pid", "process.ppid", "completed_tasks", "precollectedCoverageTests", "ownsCoverageDir", "NODE_V8_COVERAGE", "COVERAGE_FIXTURE_TESTS", "directNodeTestFiles"]) {
-  if (!coverageRunnerSource.includes(required)) throw new Error(`critical coverage evidence lost full-plan reuse boundary: ${required}`);
+const coverageContextSource = readLfSource("scripts", "full-coverage.mjs");
+for (const required of ["MBM_CHECK_FULL_COVERAGE_CONTEXT", "producer_pid", "process.ppid", "completed_tasks", "NODE_V8_COVERAGE", "COVERAGE_FIXTURE_TESTS", "directNodeTestFiles", "captureCoverageGeneration", "onTaskSuccess", "mkdtempSync", "writeFileSync", "inspectReports"]) {
+  if (!coverageContextSource.includes(required)) throw new Error(`critical coverage evidence lost full-plan reuse boundary: ${required}`);
 }
-for (const required of ["mkdtempSync", "writeFileSync", "captureCoverageGeneration", "NODE_V8_COVERAGE", "MBM_CHECK_FULL_COVERAGE_CONTEXT", "dispose", "coverageTasksForPlan", "taskEnvironments", "withoutFullCoverageEnvironment"]) {
-  if (!runChecksSource.includes(required)) throw new Error(`full verification lost private coverage collection lifecycle: ${required}`);
+if (!hasSemanticImport(runChecksSource, "./full-coverage.mjs", { requiredSymbols: ["createFullCoverageContext", "coverageTasksForPlan", "withoutFullCoverageEnvironment"] })
+    || !hasSemanticImport(coverageRunnerSource, "./full-coverage.mjs", { requiredSymbols: ["loadFullCoverageContext", "visitCoverageReports"] })
+    || !runChecksSource.includes("fullCoverage?.dispose()") || !runChecksSource.includes("fullCoverage?.onTaskSuccess")) {
+  throw new Error("full verification lost private coverage collection lifecycle");
 }
 for (const required of ["COVERAGE_FIXTURE_TESTS", "taskEnvironments", "taskEnvironmentFor", "verificationChildEnvironment(mergedEnvironment)", "export function directNodeInvocation"]) {
   if (!coverageCheckRunnerSource.includes(required)) throw new Error(`check runner lost curated per-task coverage environment boundary: ${required}`);
@@ -1243,7 +1282,7 @@ if (!browserBridgeSource.includes("browserExtensionPathForRuntime({ stateRoot: t
 const npmPublishSource = readFileSync(join(root, "scripts", "publish-npm.mjs"), "utf8");
 for (const required of [
   "assertNpmPublicationAuthorized", "--owner-confirm", "explicit owner authorization",
-  "verifyCurrentReleaseAcceptance", "sourceDependencyTreeInstallArguments", "stageAcceptedCandidateTarball", "prepublishOnly",
+  "verifyPublicationAcceptance", "sourceDependencyTreeInstallArguments", "stageAcceptedCandidateTarball", "prepublishOnly",
   "candidate.path", "--ignore-scripts=true", "--if-present=false", '"--tag", parsed.npmTag', "validateNpmPublishDryRun",
   '"--dry-run=true"', "disposePublicationResources", "readPublishedNpmPrereleaseIfPresent",
   "waitForPublishedCandidate", "alreadyPublished", "publication outcome is ambiguous",
@@ -1304,6 +1343,13 @@ if (!hardenedNpmSessionSource.includes("export function settleHardenedNpmSession
   throw new Error("hardened npm session settlement is no longer centralized across owner activation entrypoints");
 }
 const acceptedCandidateSource = readFileSync(join(root, "scripts", "accepted-candidate-tarball.mjs"), "utf8");
+if (!hasSemanticImport(acceptedCandidateSource, "./release-acceptance.mjs", { requiredSymbols: ["verifyCurrentReleaseAcceptance", "verifyTarball", "verifyAcceptanceRecord"] })
+    || !hasSemanticImport(acceptedCandidateSource, "../.github/scripts/verify-release-acceptance.mjs", { requiredSymbols: ["verifyPortableAcceptance"] })
+    || !hasSemanticImport(acceptedCandidateSource, "./verification-state.mjs", { requiredSymbols: ["captureVerifiedSourceGeneration"] })
+    || !hasSemanticImport(githubReleaseSource, "./accepted-candidate-tarball.mjs", { requiredSymbols: ["verifyPublicationAcceptance", "verifyPrepublicationCandidate"] })
+    || !hasSemanticImport(npmPublishSource, "./accepted-candidate-tarball.mjs", { requiredSymbols: ["verifyPublicationAcceptance"] })) {
+  throw new Error("publication staging lost byte-exact verification or frozen-source binding");
+}
 for (const required of [
   "rejectMultipleLinks: true", "verifyTarball", "mkdtempSync", 'mode: 0o600',
   "packProject", "computePromotionContentDigest", "options.npmCli", "rematerialized accepted candidate",
@@ -1395,7 +1441,7 @@ if (packageJson.scripts?.["consumer-security:test"] !== "node scripts/consumer-p
   throw new Error("consumer package security is missing from release verification");
 }
 const consumerSecuritySource = readFileSync(join(root, "scripts", "consumer-package-security.mjs"), "utf8");
-for (const required of ["prepareHardenedNpm", "result = await verifyConsumerTarball", "canonicalConsumerTarballPath", "realpathSync(consumer)", "accepted-package.tgz", "readBoundedRegularFileSync", "--dry-run=false", "--workspaces=false", "--omit=dev", "--audit-level=low", "signatures", "--sbom-format", "cyclonedx", "dependencyByReference.size !== references.size", "wrangler", "miniflare", "vulnerableUndici", "nestedNpmEnvironment"]) {
+for (const required of ["prepareHardenedNpm", "result = await verifyConsumerTarball", "canonicalConsumerTarballPath", "realpathSync(consumer)", "accepted-package.tgz", "verifyTarball", "validateConsumerManifest", "tarball_sha256", "integrity", "--dry-run=false", "--workspaces=false", "--omit=dev", "--audit-level=low", "signatures", "--sbom-format", "cyclonedx", "dependencyByReference.size !== references.size", "wrangler", "miniflare", "cf", "vulnerableUndici", "nestedNpmEnvironment"]) {
   if (!consumerSecuritySource.includes(required)) throw new Error(`consumer package security gate lost required boundary: ${required}`);
 }
 if (consumerSecuritySource.includes('"--omit=optional"')) throw new Error("consumer package security no longer models an ordinary optional-dependency installation");
@@ -1813,17 +1859,14 @@ if (packageJson.scripts?.["workflow-policy:check"] !== "node .github/scripts/wor
   throw new Error("workflow policy verification is missing from local development gates");
 }
 const ciSource = readFileSync(join(root, ".github", "workflows", "ci.yml"), "utf8");
-if (!ciSource.includes("npm run privacy:history")) throw new Error("CI package audit no longer scans reachable Git history");
-if ((ciSource.match(/npm run consumer-security:test/g) || []).length !== 1) throw new Error("CI package audit no longer verifies the final consumer artifact exactly once");
-if (!ciSource.includes("npm run check:platform") || !ciSource.includes("npm run check:full")
-    || !ciSource.includes("os: [macos-latest, windows-latest]") || !ciSource.includes("runs-on: ubuntu-latest")) {
-  throw new Error("CI no longer separates cross-platform fast checks from the Linux full suite");
-}
+verifyCiJobs(ciSource);
 if (!/platform-check:[\s\S]*?timeout-minutes:\s*30[\s\S]*?strategy:/.test(ciSource)) {
   throw new Error("cross-platform verification lost the 30-minute CI envelope required by observed Windows platform+install duration");
 }
-const portableAcceptanceCommand = "npm pack --ignore-scripts --silent --dry-run --json | node .github/scripts/verify-release-acceptance.mjs";
-if ((ciSource.split(portableAcceptanceCommand).length - 1) !== 2) throw new Error("CI no longer verifies portable local candidate acceptance in both package paths");
+if (!hasSemanticImport(consumerSecuritySource, "../.github/scripts/verify-release-acceptance.mjs", { requiredSymbols: ["verifyPortableAcceptance"] })
+    || !hasSemanticImport(consumerSecuritySource, "./release-acceptance.mjs", { requiredSymbols: ["packProject", "verifyAcceptanceRecord", "verifyTarball"] })) {
+  throw new Error("consumer security lost portable or byte-exact candidate verification");
+}
 const portableAcceptanceSource = readFileSync(join(root, ".github", "scripts", "verify-release-acceptance.mjs"), "utf8");
 for (const required of ["canonicalPackageDigest", "package_content_sha256", "promotion_content_sha256", "computePromotionContentDigest", "resolveTrustedGitExecutable", "ls-files", "--stage", "cat-file", "machine-bridge-mcp-package-content-v1"]) {
   if (!portableAcceptanceSource.includes(required)) throw new Error(`portable release acceptance verifier lost required content: ${required}`);
@@ -1841,7 +1884,6 @@ for (const [name, source] of [
 }
 if (!ciSource.includes("Verify local candidate acceptance")
     || !portableAcceptanceSource.includes("Portable local candidate acceptance matches")
-    || !workflowPolicyContractSource.includes('"local candidate acceptance"')
     || !testingGuide.includes("verifies local candidate acceptance")) {
   throw new Error("current release surfaces no longer agree on local candidate acceptance terminology");
 }
@@ -2433,7 +2475,6 @@ for (const [file, content, required] of [
   ["src/shared/server-metadata.json", serverMetadata, "Do not infer or preempt a host/tool deadline from elapsed wall-clock time"],
   ["src/shared/server-metadata.json", serverMetadata, "Acceptance transfers execution to durable ownership without forcing the current assistant response to end"],
   ["src/shared/server-metadata.json", serverMetadata, "bounded same-response read_job follow-up is allowed"],
-  ["src/shared/server-metadata.json", serverMetadata, "do not infer a host/tool deadline from elapsed wall-clock time"],
   ["src/shared/server-metadata.json", serverMetadata, "worker.continuity_evidence schema 2 survives Worker isolate replacement"],
   ["src/shared/server-metadata.json", serverMetadata, "ready_socket_disconnects/unplanned_ready_socket_disconnects"],
   ["src/shared/server-metadata.json", serverMetadata, "recovery.mode=read_same_job"],
@@ -2603,7 +2644,7 @@ for (const file of [join(root, "docs", "ENGINEERING.md"), join(root, "CONTRIBUTI
 }
 const projectStandards = readFileSync(join(root, "docs", "ENGINEERING.md"), "utf8");
 if (!projectStandards.includes("owner/caller semantic assertion")) throw new Error("project standards omitted the beta.164 caller-semantic supervisor boundary");
-for (const required of ["GitHub Flow", "Conventional Commits", "MCP tool catalog", "An 80% aggregate coverage target", "Unhandled process-level exceptions", "npm trusted publishing", "High cohesion and low coupling", "KISS", "DRY", "ChatGPT GitHub plugin", "`gh api`", "Incident evidence discipline", "falsified hypotheses", "frozen tree", "deployed/live canaries", "Completion ownership, prerelease activation, and soak", "Autonomous long-running task continuity", "The user is not a polling clock", "status_polling_mode=bounded_followup", "host_turn_handoff_recommended=false", "same assistant response", "server-side long-poll", "high-density host tool loop", "one-second actual output/exit blocking", "fifteen-second", "cooldown boundary", "release-blocking continuity invariant", "21,600 seconds", "six hours", "npm run release:candidate", directCandidateVerifyCommand, "npm run release:candidate:activate -- --allow-worker-deploy", "npm run prerelease:release", "npm run prerelease:publish -- --owner-confirm", "npm run prerelease:install -- --allow-worker-deploy", "promotion-content digest", "seven days", "npm run stable:publish -- --owner-confirm", "npm run github:push", "observed live verification", "If Machine Bridge or the local authenticated CLI is unavailable", "browser-side GitHub integration"]) {
+for (const required of ["GitHub Flow", "Conventional Commits", "MCP tool catalog", "An 80% aggregate coverage target", "Unhandled process-level exceptions", "npm trusted publishing", "High cohesion and low coupling", "KISS", "DRY", "ChatGPT GitHub plugin", "`gh api`", "Incident evidence discipline", "falsified hypotheses", "frozen tree", "deployed/live canaries", "Completion ownership, prerelease activation, and soak", "Autonomous long-running task continuity", "The user is not a polling clock", "status_polling_mode=bounded_followup", "host_turn_handoff_recommended=false", "same assistant response", "server-side long-poll", "high-density host tool loop", "one-second actual output/exit blocking", "fifteen-second", "cooldown boundary", "release-blocking continuity invariant", "21,600 seconds", "six hours", "[RELEASING.md](RELEASING.md)", "matching frozen-tree full-verification receipt", "persistent activation", "candidate-bound OAuth canary", "promotion-content digest", "policy minimum soak", "Only npm publication requires separate owner confirmation", "observed live verification", "If Machine Bridge or the local authenticated CLI is unavailable", "browser-side GitHub integration"]) {
   if (!projectStandards.includes(required)) throw new Error(`project standards omitted required policy: ${required}`);
 }
 if (projectStandards.includes("prerelease:release -- --owner-confirm") || projectStandards.includes("release -- --owner-confirm")) {

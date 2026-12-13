@@ -20,6 +20,38 @@ const MUTATING_BROWSER_METHODS = new Set([
   "manage_tabs", "point_action", "backend_node_action", "action", "fill_form", "upload_files", "screenshot",
 ]);
 
+export const browserMutatingMethods = Object.freeze([...MUTATING_BROWSER_METHODS]);
+export const browserSettlements = Object.freeze(["not_started", "unknown", "applied", "unchanged"]);
+export const activationSettlements = Object.freeze({
+    before_activation: "not_started", activation_attempted: "unknown", activated: "unknown",
+    focus_attempted: "unknown", focused: "applied",
+  });
+
+/** @param {unknown} value */
+export function validSettlement(value) {
+  return typeof value === "string" && browserSettlements.includes(value) ? value : "";
+}
+
+/** @param {unknown} value @param {unknown} settlement */
+export function activationPhase(value, settlement) {
+  return typeof value === "string" && Object.hasOwn(activationSettlements, value)
+    && activationSettlements[/** @type {keyof typeof activationSettlements} */ (value)] === settlement ? value : "";
+}
+
+/** @param {string} phase @param {string} settlement */
+function activationResponseError(phase, settlement) {
+  const started = phase !== "before_activation";
+  const attempted = phase === "activation_attempted";
+  const effect = !started ? "none" : attempted ? "unknown" : phase === "focused" ? "activation_and_focus_applied" : "activation_applied";
+  const verification = !started ? "not_started" : attempted || phase === "focus_attempted" ? "unknown" : "failed";
+  return new BridgeError("execution_failed", started
+    ? "Tab activation could not be verified. Inspect tabs before any further action."
+    : "Tab activation did not start. Inspect tabs before any further action.", {
+    expose: true, retryable: false,
+    details: { phase, effect, verification, side_effects_started: attempted ? "unknown" : started, termination_requested: false, effect_settlement: settlement },
+  });
+}
+
 const BROWSER_MUTATION_TRANSPORT_UNKNOWN = "browser mutation request may have been dispatched; the outcome is unknown because its response was not observed. Inspect browser state before retrying.";
 
 /** @param {unknown} method */
@@ -158,7 +190,7 @@ export function browserExtensionPathForRuntime({ stateRoot = "", packageDirector
   const [runtimeName] = runtimeRelative.split(sep);
   return isCandidateRuntimeDirectoryName(runtimeName) ? releaseBrowserExtensionPath(stateRoot) : packaged;
 }
-/** @typedef {{method: unknown, dispatchAttempted?: boolean}} BrowserPendingSettlement */
+/** @typedef {{method: unknown, dispatchAttempted?: boolean, activation?: boolean}} BrowserPendingSettlement */
 /** @param {{pending?: BrowserPendingSettlement | null, code: string, fallback: unknown, terminationRequested?: boolean}} options */
 export function browserRequestTransportError({ pending, code, fallback, terminationRequested = false }) {
   const mutation = pending?.dispatchAttempted === true && browserMethodMayMutate(pending.method);
@@ -200,10 +232,16 @@ function textClaimsPartialMutation(message) {
 /**
  * @param {string} message
  * @param {BrowserPendingSettlement | null | undefined} pending
- * @param {{settlement?: unknown} | null} [envelope] structured response from the extension
+ * @param {{settlement?: unknown, phase?: unknown} | null} [envelope] structured response from the extension
  */
 export function browserRequestResponseError(message, pending, envelope = null) {
   const mutation = pending?.dispatchAttempted === true && browserMethodMayMutate(pending.method);
+  const activating = mutation && pending?.method === "manage_tabs" && pending.activation === true;
+  if (envelope && Object.hasOwn(envelope, "phase")) {
+    const phase = activating && activationPhase(envelope.phase, envelope.settlement);
+    if (!phase) return invalidBrowserResponseSettlement(pending);
+    return activationResponseError(phase, validSettlement(envelope.settlement));
+  }
   if (message === "browser broker is busy") return new BridgeError("limit_exceeded", message, { retryable: true });
   if (["browser extension is not connected", "browser extension send failed"].includes(message)) return new BridgeError("unavailable", message, { retryable: true });
   if (message.startsWith("browser mutation request may have been dispatched;")) {
@@ -220,8 +258,10 @@ export function browserRequestResponseError(message, pending, envelope = null) {
   if (message.startsWith("browser connection changed after request dispatch")) {
     return browserRequestTransportError({ pending, code: "unavailable", fallback: message });
   }
-  const declared = typeof envelope?.settlement === "string" ? envelope.settlement : "";
-  if (declared === "applied") {
+  const declared = validSettlement(envelope?.settlement);
+  // An older activation error cannot prove whether focus ran, regardless of wording.
+  if (activating && !declared) return invalidBrowserResponseSettlement(pending);
+  if (mutation && declared === "applied") {
     // The extension is telling us the mutation landed; say so instead of returning a bare
     // failure that a caller might retry.
     return new BridgeError("execution_failed", message, {

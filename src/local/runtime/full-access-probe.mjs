@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import process from "node:process";
 import { createMonotonicDeadline } from "../core/timing.mjs";
+import { isSuccessfulJobStatus } from "../../shared/mcp-task-contract.mjs";
 import { LocalRuntime } from "./runtime.mjs";
 import { isTerminalManagedJobStatus } from "../jobs/terminal-base.mjs";
 import { activeManagedJobs } from "../jobs/manager.mjs";
@@ -156,7 +157,7 @@ export async function runFullAccessTest({
     unsettledJobId = accepted.job_id;
     const job = await waitForJob(runtime.managedJobManager, accepted.job_id, FULL_ACCESS_JOB_WAIT_MS);
     unsettledJobId = "";
-    checks.push(check("detached-managed-job", job.status === "succeeded"
+    checks.push(check("detached-managed-job", isSuccessfulJobStatus(job)
       && await fileEquals(mainMarker, "main")
       && await fileEquals(cleanupMarker, "cleanup"), {
       status: job.status,

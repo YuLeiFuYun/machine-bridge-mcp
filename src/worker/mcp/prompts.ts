@@ -1,7 +1,7 @@
 import { resolveSharedPromptOperation } from "../../shared/prompt-projection.mjs";
 import type { AuthorizedToken } from "../oauth/authority.ts";
 import { publicWorkerToolError } from "../core/errors.ts";
-import { completeResult } from "../../shared/mcp-protocol.mjs";
+import { cacheableResult, completeResult } from "../../shared/mcp-protocol.mjs";
 import { rpcError, rpcResult, type JsonRpcRequest } from "./jsonrpc.ts";
 
 export type PromptToolInvoker = (input: {
@@ -33,7 +33,10 @@ export async function dispatchWorkerPromptOperation(
     if (!resolved.ok) {
       return { status: 200, message: rpcError(request.id, resolved.code, resolved.message) };
     }
-    return { status: 200, message: rpcResult(request.id, completeResult(resolved.value, serverInfo))! };
+    const result = method === "prompts/list"
+      ? cacheableResult(resolved.value, { ttlMs: 0, cacheScope: "private", serverInfo })
+      : completeResult(resolved.value, serverInfo);
+    return { status: 200, message: rpcResult(request.id, result)! };
   } catch (error) {
     return { status: 200, message: rpcError(request.id, -32603, "Prompt operation failed", publicWorkerToolError(error)) };
   }

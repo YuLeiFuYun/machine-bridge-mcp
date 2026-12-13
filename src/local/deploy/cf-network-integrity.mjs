@@ -59,11 +59,11 @@ export function operationalErrorCode(error) {
   return "";
 }
 export const CF_NETWORK_ARTIFACT = Object.freeze({
-  version: "1.0.0-rc.2",
-  bundledUndici: "8.12.4",
-  bundle: "dist/dist-aDyCGA5i.mjs",
-  sha256: "a7c9b6202e476f6f75608d707f8e65e9e7e138bd3eb726baabd720299d39f6a8",
-  undiciExport: "H",
+  version: "1.1.0",
+  bundledUndici: "8.14.1",
+  bundle: "dist/undici-Dc9X5Dj_.mjs",
+  sha256: "acbf25ad44597278c66c1da4b00365ca40599fea0f61a470f3294b03928447f6",
+  undiciExport: "t",
 });
 
 const MAX_BUNDLE_BYTES = 2 * 1024 * 1024;

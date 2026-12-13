@@ -4,13 +4,15 @@ import { LocalRuntime } from "../runtime/runtime.mjs";
 import { packageVersion } from "../core/timing.mjs";
 import { validateToolArguments } from "../runtime/tool-executor.mjs";
 import { classifyOperationalError, createLogger } from "../core/log.mjs";
-import { MAX_TOOL_RESULT_BYTES, publicError } from "../core/errors.mjs";
-import { MCP_INSTRUCTIONS, SERVER_NAME, TOOL_SCHEMA_GENERATION, rpcError, rpcResult, toolResult, toolsForPolicy } from "../runtime/observability.mjs";
+import { publicError } from "../core/errors.mjs";
+import { MAX_TOOL_RESULT_BYTES } from "../core/tool-result.mjs";
+import { MCP_INSTRUCTIONS, SERVER_NAME, TOOL_SCHEMA_GENERATION, rpcError, rpcResult, toolResult } from "../runtime/observability.mjs";
 import { MCP_PROTOCOL_VERSIONS, MCP_REMOVED_PROTOCOL_MESSAGE, McpProtocolError, cacheableResult, completeResult, discoverResult, emptySubscriptionAcknowledgement, progressNotification, serverImplementation, subscriptionCompleteResult, tagToolSchemaGeneration, toolArgumentValidationError, validateRequestMetadata, validateSubscriptionRequest } from "../../shared/mcp-protocol.mjs";
 import { createProgressReporter } from "../../shared/progress-reporter.mjs";
-import { MCP_TASK_EXTENSION_ID, supportsMcpTasks, taskClientCapabilities } from "../../shared/mcp-task-contract.mjs";
+import { MCP_TASK_EXTENSION_ID, isMcpTaskMethod, taskStatusForJob, validateMcpTaskRequest, validateMcpTaskSubscription } from "../../shared/mcp-task-contract.mjs";
 import { taskToolResult, taskViewForJob } from "../transport/stdio-task-projection.mjs";
-import { HELP_RESOURCES, helpResourceMimeType, readHelpResource } from "../../shared/help-resources.mjs";
+import { createStdioOutput } from "../transport/stdio-output.mjs";
+import { CODE_MODE_SDK_RESOURCE_URI, HELP_RESOURCES, helpResourceMimeType, readHelpResource } from "../../shared/help-resources.mjs";
 
 const MAX_LINE_BYTES = 8 * 1024 * 1024;
 
@@ -40,171 +42,191 @@ const MCP_SERVER_CAPABILITIES = Object.freeze({
 
 const MCP_DISCOVERY_TTL_MS = 0;
 
-const MCP_TOOL_LIST_TTL_MS = 0;
-
 const MCP_LIMIT_EXCEEDED = -31900;
 
 export async function runStdioServer({
-  workspace, policy, logLevel = "info", jobRoot = "", resources = {}, resourceStatePath = "", browserStateRoot = "",
+  workspace, policy, logLevel = "info", logFormat = "text", jobRoot = "", resources = {}, resourceStatePath = "", browserStateRoot = "",
   serviceControlRoot = "", verboseErrors = process.env.MBM_VERBOSE_ERRORS === "1",
   progressiveTools = process.env.MBM_PROGRESSIVE_TOOLS === "1",
 }) {
   if (progressiveTools) {
     throw new Error("--progressive / MBM_PROGRESSIVE_TOOLS is unsupported by MCP 2026-07-28; use host-side tool discovery or --all-tools");
   }
-  const logger = createLogger({ component: "stdio", level: logLevel, stderrOnly: true, color: false });
+  const logger = createLogger({ component: "stdio", level: logLevel, format: logFormat, stderrOnly: true, color: false });
   const runtime = new LocalRuntime({ workspace, policy, logger, jobRoot, resources, resourceStatePath, browserStateRoot, serviceControlRoot });
-  const pending = new Map();
-  const auxiliaryPending = new Map();
-  const requestHandlers = new Set();
-  const inputState = { closed: false };
-  const outputWriter = createBoundedStdioWriter({
-    inputStream: process.stdin,
-    outputStream: process.stdout,
-    maxQueuedBytes: MAX_STDIO_OUTPUT_QUEUE_BYTES,
-    onOverload: (details) => {
-      // A single rejected response is a bounded, reported failure the client can act on;
-      // only a latched overload means the transport itself became unusable.
-      if (outputWriter.overloaded) process.exitCode = 1;
-      logger.warn("stdio output queue limit exceeded", details);
+  return serveStdio({
+    runtime, logger, inputStream: process.stdin, outputStream: process.stdout, verboseErrors,
+    onFailure() { process.exitCode = 1; },
+  });
+}
+
+export function createBoundedStdioWriter(options) {
+  return createStdioOutput({
+    maxQueuedBytes: MAX_STDIO_OUTPUT_QUEUE_BYTES, reserveBytes: MAX_STDIO_OUTPUT_RESERVE_BYTES, ...options, rpcError,
+  });
+}
+
+// Request delivery and runtime execution have independent lifetimes. Map
+// membership lasts until withdrawal or write(), not just handler settlement.
+export async function serveStdio({ runtime, logger = console, inputStream, outputStream, verboseErrors = false,
+  flushTimeoutMs = 5_000, onFailure = () => {} }) {
+  const requests = new Map();
+  const tools = new Set();
+  const auxiliary = new Set();
+  const handlers = new Set();
+  const writer = createBoundedStdioWriter({
+    inputStream, outputStream, flushTimeoutMs,
+    onOverload(details) {
+      if (writer.overloaded) onFailure();
+      logger.warn?.("stdio output queue limit exceeded", details);
     },
-    onFailure: (error) => {
-      process.exitCode = 1;
-      logger.warn("stdio output write failed", { error_class: classifyOperationalError(error) });
+    onFailure(error) {
+      onFailure();
+      logger.warn?.("stdio output write failed", { error_class: classifyOperationalError(error) });
     },
   });
-  const send = outputWriter.send;
-  const runAuxiliaryRequest = createAuxiliaryRequestRunner({ inputState, pending, auxiliaryPending, send });
-  const capabilities = MCP_SERVER_CAPABILITIES;
-
-  await consumeBoundedJsonLines(process.stdin, {
-    maxLineBytes: MAX_LINE_BYTES,
-    onOversize() { send(rpcError(null, -32600, "JSON-RPC message exceeds maximum size")); },
-    onLine(line) {
-      if (outputWriter.overloaded || outputWriter.outputFailed) return;
-      const request = handleLine(line).catch((error) => {
-        logger.error("stdio request handler failed", { error_class: classifyOperationalError(error) });
-      }).finally(() => requestHandlers.delete(request));
-      requestHandlers.add(request);
-    },
-  });
-  inputState.closed = true;
-  for (const callId of [...pending.values(), ...auxiliaryPending.values()]) runtime.cancelCall(callId, "stdio input closed");
-  while (requestHandlers.size) await Promise.allSettled([...requestHandlers]);
-  if (!outputWriter.overloaded) await outputWriter.waitForPendingWrites();
-  await runtime.stop();
-
-  async function handleLine(line) {
-    if (outputWriter.overloaded || outputWriter.outputFailed) return;
-    const message = parseJsonRpcLine(line, send);
-    if (!message) return;
-    if (typeof message.method !== "string") {
-      send(rpcError(message.id, -32600, "Clients must not send JSON-RPC responses"));
-      return;
-    }
-    if (message.method === "notifications/cancelled") {
-      cancelRequest(message);
-      return;
-    }
-    if (message.method === "initialize") {
-      send(rpcError(message.id, -32601, MCP_REMOVED_PROTOCOL_MESSAGE, { supported: [...MCP_PROTOCOL_VERSIONS] }));
-      return;
-    }
+  try {
+    await consumeBoundedJsonLines(inputStream, {
+      maxLineBytes: MAX_LINE_BYTES,
+      onOversize() { writer.send(rpcError(null, -32600, "JSON-RPC message exceeds maximum size")); },
+      onLine(line) {
+        if (writer.overloaded || writer.outputFailed) return;
+        const message = parseJsonRpcLine(line, writer.send);
+        if (!message) return;
+        if (message.method === "notifications/cancelled") {
+          cancelRequest(message);
+          return;
+        }
+        if (!Object.hasOwn(message, "id") && typeof message.method === "string" && message.method.startsWith("notifications/")) return;
+        if (!isJsonRpcId(message.id) || typeof message.method !== "string") {
+          writer.send(rpcError(message.id ?? null, -32600, "Invalid MCP request"));
+          return;
+        }
+        if (requests.has(message.id)) {
+          writer.send(rpcError(message.id, -32600, "Duplicate in-flight JSON-RPC request id"));
+          return;
+        }
+        const scope = deliveryScope(requests, message.id);
+        const send = (reply, tool) => writer.send(reply, { scope, tool });
+        const handler = dispatch(message, send, scope).catch((error) => {
+          if (error instanceof McpProtocolError) send(rpcError(message.id, error.code, error.message, error.data));
+          else {
+            logger.error?.("stdio request handler failed", { error_class: classifyOperationalError(error) });
+            send(rpcError(message.id, -32603, "Internal error"));
+          }
+        }).finally(() => handlers.delete(handler));
+        handlers.add(handler);
+      },
+    });
+  } finally {
     try {
-      const metadata = validateRequestMetadata(message, MCP_PROTOCOL_VERSIONS);
-      await handleMessage(message, metadata);
-    } catch (error) {
-      if (error instanceof McpProtocolError) {
-        send(rpcError(message.id, error.code, error.message, error.data));
-        return;
+      for (const active of [tools, auxiliary]) {
+        for (const scope of active) {
+          scope.stopProgress?.();
+          if (!scope.cancelled) runtime.cancelCall(scope.callId, "stdio input closed");
+        }
       }
-      throw error;
+      if (handlers.size) {
+        let timer;
+        try {
+          await Promise.race([Promise.allSettled(handlers), new Promise((resolve) => {
+            timer = setTimeout(resolve, flushTimeoutMs);
+          })]);
+        } finally { clearTimeout(timer); }
+        // Runtime shutdown owns any non-cooperative call. Do not reopen the
+        // output channel if its local result settles after the drain boundary.
+        for (const scope of [...tools, ...auxiliary]) scope.cancelled = true;
+      }
+    } finally {
+      try { await writer.waitForPendingWrites(); }
+      finally { requests.clear(); await runtime.stop(); }
     }
   }
 
   function cancelRequest(message) {
-    const requestId = asObject(message.params).requestId;
-    const key = jsonRpcIdKey(requestId);
-    const callId = pending.get(key) || auxiliaryPending.get(key);
-    if (callId) runtime.cancelCall(callId, "MCP cancellation notification");
+    const { requestId, reason } = asObject(message.params);
+    if (Object.hasOwn(message, "id") || !isJsonRpcId(requestId) || (reason !== undefined && typeof reason !== "string")) return;
+    const scope = requests.get(requestId);
+    if (!scope) return;
+    scope.cancelled = true;
+    scope.release();
+    scope.stopProgress?.();
+    if (tools.has(scope) || auxiliary.has(scope)) runtime.cancelCall(scope.callId, "MCP cancellation notification");
   }
 
-  async function handleMessage(message, metadata = null) {
-    if (!("id" in message) || message.id === null) {
-      if (!message.method.startsWith("notifications/")) {
-        send(rpcError(null, -32600, "MCP requests require a non-null request id"));
-      }
+  async function dispatch(message, send, scope) {
+    const { method, id } = message;
+    if (method === "initialize") {
+      send(rpcError(id, -32601, MCP_REMOVED_PROTOCOL_MESSAGE, { supported: [...MCP_PROTOCOL_VERSIONS] }));
       return;
     }
-    if (message.method === "server/discover") {
-      send(rpcResult(message.id, discoverResult({
-        supportedVersions: MCP_PROTOCOL_VERSIONS,
-        capabilities,
-        instructions: MCP_INSTRUCTIONS,
-        ttlMs: MCP_DISCOVERY_TTL_MS,
-        serverInfo: MCP_SERVER_INFO,
+    const metadata = validateRequestMetadata(message, MCP_PROTOCOL_VERSIONS);
+    if (method === "server/discover") {
+      send(rpcResult(id, discoverResult({
+        supportedVersions: MCP_PROTOCOL_VERSIONS, capabilities: MCP_SERVER_CAPABILITIES,
+        instructions: MCP_INSTRUCTIONS, ttlMs: MCP_DISCOVERY_TTL_MS, serverInfo: MCP_SERVER_INFO,
       })));
       return;
     }
-    if (message.method === "tools/list") {
-      const tools = toolsForPolicy(policy).map((tool) => tagToolSchemaGeneration(tool, TOOL_SCHEMA_GENERATION));
-      send(rpcResult(message.id, cacheableResult({ tools }, { ttlMs: MCP_TOOL_LIST_TTL_MS, cacheScope: "private", serverInfo: MCP_SERVER_INFO })));
+    if (method === "tools/list") {
+      send(rpcResult(id, privateResult({ tools: visibleTools(runtime) })));
       return;
     }
-    if (message.method === "subscriptions/listen") {
-      try {
-        validateSubscriptionRequest(message);
-        const key = jsonRpcIdKey(message.id);
-        if (pending.has(key) || auxiliaryPending.has(key)) {
-          send(rpcError(message.id, -32600, "Duplicate in-flight JSON-RPC request id"));
-          return;
-        }
-        send(emptySubscriptionAcknowledgement(message.id));
-        send(rpcResult(message.id, subscriptionCompleteResult(message.id, MCP_SERVER_INFO)));
-      } catch (error) {
-        if (error instanceof McpProtocolError) send(rpcError(message.id, error.code, error.message, error.data));
-        else throw error;
+    if (method === "subscriptions/listen") {
+      validateSubscriptionRequest(message);
+      validateMcpTaskSubscription(message);
+      send(emptySubscriptionAcknowledgement(id));
+      send(rpcResult(id, subscriptionCompleteResult(id, MCP_SERVER_INFO)));
+      return;
+    }
+    const pending = method === "tools/call" ? tools : auxiliary;
+    if (pending.size >= MAX_PENDING_TOOL_CALLS) {
+      send(rpcError(id, MCP_LIMIT_EXCEEDED, "Too many concurrent requests"));
+      return;
+    }
+    scope.callId = `stdio_${randomBytes(16).toString("hex")}`;
+    pending.add(scope);
+    try {
+      if (method === "tools/call") {
+        await handleStdioToolCall({ message, progressToken: metadata.progressToken, scope, runtime, send, verboseErrors });
+      } else if (method === "prompts/list" || method === "prompts/get") {
+        await executePromptOperation(runtime, method, message, send, verboseErrors, scope.callId);
+      } else if (isMcpTaskMethod(method)) {
+        await executeTaskOperation(runtime, method, id, validateMcpTaskRequest(message), send, scope);
+      } else if (method === "resources/list" || method === "resources/templates/list" || method === "resources/read") {
+        await executeResourceOperation(runtime, method, message, send, verboseErrors, scope.callId);
+      } else {
+        send(rpcError(id, -32601, "Method not found"));
       }
-      return;
-    }
-    if (message.method === "tools/call") {
-      await handleStdioToolCall({
-        message, progressToken: metadata?.progressToken, policy, pending, auxiliaryPending, runtime, send,
-        verboseErrors, inputState,
-      });
-      return;
-    }
-    if (message.method === "prompts/list" || message.method === "prompts/get") {
-      await runAuxiliaryRequest(message, (callId) => executePromptOperation(runtime, message.method, message, send, verboseErrors, callId));
-      return;
-    }
-    if (message.method === "tasks/get" || message.method === "tasks/list" || message.method === "tasks/cancel" || message.method === "tasks/update" || message.method === "tasks/result") {
-      if (!supportsMcpTasks(taskClientCapabilities(message))) {
-        send(rpcError(message.id, -32601, "Method not found"));
-        return;
-      }
-      await runAuxiliaryRequest(message, () => executeTaskOperation(runtime, message.method, message, send, verboseErrors));
-      return;
-    }
-    if (message.method === "resources/list" || message.method === "resources/templates/list" || message.method === "resources/read") {
-      await runAuxiliaryRequest(message, (callId) => executeResourceOperation(runtime, message.method, message, send, verboseErrors, callId));
-      return;
-    }
-    send(rpcError(message.id, -32601, "Method not found"));
+    } finally { pending.delete(scope); }
   }
 }
 
-async function handleStdioToolCall({ message, progressToken, policy, pending, auxiliaryPending = null, runtime, send, verboseErrors, inputState }) {
-  // EOF can race a request handler that has not registered its call ID yet. Do not
-  // start a side effect after the input transport has closed.
-  if (inputState.closed) return;
+function deliveryScope(requests, id) {
+  const scope = {
+    cancelled: false,
+    release() { if (requests.get(id) === scope) requests.delete(id); },
+  };
+  requests.set(id, scope);
+  return scope;
+}
+
+function visibleTools(runtime) {
+  return runtime.policyGate.definitions().map((tool) => tagToolSchemaGeneration(tool, TOOL_SCHEMA_GENERATION));
+}
+
+function privateResult(fields) {
+  return cacheableResult(fields, { ttlMs: 0, cacheScope: "private", serverInfo: MCP_SERVER_INFO });
+}
+
+async function handleStdioToolCall({ message, progressToken, scope, runtime, send, verboseErrors }) {
   const params = asObject(message.params);
   const name = typeof params.name === "string" ? params.name : "";
   if (!name) {
     send(rpcError(message.id, -32602, "tools/call requires a tool name"));
     return;
   }
-  if (!toolsForPolicy(policy).some((tool) => tool.name === name)) {
+  if (!runtime.policyGate.allows(name)) {
     send(rpcError(message.id, -32602, "Unknown or unavailable tool"));
     return;
   }
@@ -221,29 +243,29 @@ async function handleStdioToolCall({ message, progressToken, policy, pending, au
       : rpcResult(message.id, toolResult(toolArgumentValidationError(validation.issues), true, MCP_SERVER_INFO)));
     return;
   }
-  if (pending.size >= MAX_PENDING_TOOL_CALLS) {
-    send(rpcError(message.id, MCP_LIMIT_EXCEEDED, "Too many concurrent tool calls"));
-    return;
-  }
-  const key = jsonRpcIdKey(message.id);
-  if (key && (pending.has(key) || auxiliaryPending?.has(key))) {
-    send(rpcError(message.id, -32600, "Duplicate in-flight JSON-RPC request id"));
-    return;
-  }
-  const callId = `stdio_${randomBytes(16).toString("hex")}`;
-  if (key) pending.set(key, callId);
+  let reporting = false;
+  scope.stopProgress = createProgressReporter({
+    progressToken, label: name,
+    emit(params) {
+      if (reporting || scope.cancelled) return;
+      reporting = true;
+      void send(progressNotification(params)).finally(() => { reporting = false; });
+    },
+  });
   try {
-    const result = await withProgress(progressToken, name, send, () => runtime.executeTool(name, rawArgs, { callId, origin: "stdio" }));
-    send(rpcResult(message.id, toolResult(result, false, MCP_SERVER_INFO)));
+    const result = await runtime.executeTool(name, rawArgs, { callId: scope.callId, origin: "stdio" });
+    if (!scope.cancelled) send(rpcResult(message.id, toolResult(result, false, MCP_SERVER_INFO)), name);
   } catch (error) {
+    if (scope.cancelled) return;
     const errorObject = publicError(error, { verbose: verboseErrors });
-    send(rpcResult(message.id, toolResult({ error: errorObject }, true, MCP_SERVER_INFO)));
+    send(rpcResult(message.id, toolResult({ error: errorObject }, true, MCP_SERVER_INFO)), name);
   } finally {
-    if (key) pending.delete(key);
+    scope.stopProgress();
+    scope.stopProgress = null;
   }
 }
 
-async function executePromptOperation(runtime, method, message, send, verboseErrors, callId = `stdio_prompt_${randomBytes(16).toString("hex")}`) {
+async function executePromptOperation(runtime, method, message, send, verboseErrors, callId) {
   try {
     const resolved = await resolveSharedPromptOperation(
       method,
@@ -254,13 +276,13 @@ async function executePromptOperation(runtime, method, message, send, verboseErr
       send(rpcError(message.id, resolved.code, resolved.message));
       return;
     }
-    send(rpcResult(message.id, completeResult(resolved.value, MCP_SERVER_INFO)));
+    send(rpcResult(message.id, method === "prompts/list" ? privateResult(resolved.value) : completeResult(resolved.value, MCP_SERVER_INFO)));
   } catch (error) {
     send(rpcError(message.id, -32603, "Prompt operation failed", publicError(error, { verbose: verboseErrors })));
   }
 }
 
-async function executeResourceOperation(runtime, method, message, send, verboseErrors, callId = `stdio_res_${randomBytes(16).toString("hex")}`) {
+async function executeResourceOperation(runtime, method, message, send, verboseErrors, callId) {
   const params = asObject(message.params);
   try {
     if (method === "resources/list") {
@@ -285,7 +307,7 @@ async function executeResourceOperation(runtime, method, message, send, verboseE
         },
         ...HELP_RESOURCES,
       ];
-      send(rpcResult(message.id, completeResult({ resources }, MCP_SERVER_INFO)));
+      send(rpcResult(message.id, privateResult({ resources })));
       return;
     }
     if (method === "resources/templates/list") {
@@ -297,7 +319,7 @@ async function executeResourceOperation(runtime, method, message, send, verboseE
           mimeType: "text/x-diff",
         },
       ];
-      send(rpcResult(message.id, completeResult({ resourceTemplates }, MCP_SERVER_INFO)));
+      send(rpcResult(message.id, privateResult({ resourceTemplates })));
       return;
     }
     if (method === "resources/read") {
@@ -306,27 +328,27 @@ async function executeResourceOperation(runtime, method, message, send, verboseE
         send(rpcError(message.id, -32602, "resources/read requires a uri"));
         return;
       }
-      const helpText = readHelpResource(uri);
+      const helpText = readHelpResource(uri, uri === CODE_MODE_SDK_RESOURCE_URI ? visibleTools(runtime) : null);
       if (helpText !== null) {
-        send(rpcResult(message.id, completeResult({
+        send(rpcResult(message.id, privateResult({
           contents: [{ uri, mimeType: helpResourceMimeType(uri), text: helpText }],
-        }, MCP_SERVER_INFO)));
+        })));
         return;
       }
       if (uri === "diff://workspace/staged" || uri === "diff://workspace/unstaged") {
         const staged = uri === "diff://workspace/staged";
         const result = await runtime.executeTool("git_diff", { staged }, { callId, origin: "stdio" });
         const text = diffPromptText(result);
-        send(rpcResult(message.id, completeResult({
+        send(rpcResult(message.id, privateResult({
           contents: [{ uri, mimeType: "text/x-diff", text }],
-        }, MCP_SERVER_INFO)));
+        })));
         return;
       }
       if (uri === "diag://runtime/status") {
         const result = await runtime.executeTool("diagnose_runtime", {}, { callId, origin: "stdio" });
-        send(rpcResult(message.id, completeResult({
+        send(rpcResult(message.id, privateResult({
           contents: [{ uri, mimeType: "application/json", text: JSON.stringify(result, null, 2) }],
-        }, MCP_SERVER_INFO)));
+        })));
         return;
       }
       send(rpcError(message.id, -32602, `Unsupported resource URI: ${uri.slice(0, 128)}`));
@@ -337,264 +359,28 @@ async function executeResourceOperation(runtime, method, message, send, verboseE
   }
 }
 
-async function readManagedTaskJob(runtime, taskId) {
+async function executeTaskOperation(runtime, method, id, taskId, send, scope) {
+  const context = { origin: "stdio" };
+  const unavailable = () => send(rpcError(id, -32602, "Invalid or unavailable task"));
   try {
-    return await runtime.managedJobManager.read({ job_id: taskId, wait_ms: 0 }, { origin: "stdio" });
-  } catch (error) {
-    if (error?.code === "not_found" || error?.data?.code === "not_found") return null;
-    throw error;
-  }
-}
-
-async function executeTaskOperation(runtime, method, message, send, verboseErrors) {
-  const params = asObject(message.params);
-  try {
-    if (method === "tasks/list") {
-      const jobs = await runtime.managedJobManager.list({}, { origin: "stdio" });
-      const tasks = (jobs?.jobs || []).map((job) => taskViewForJob(job, job.job_id));
-      send(rpcResult(message.id, completeResult({ tasks }, MCP_SERVER_INFO)));
-      return;
-    }
-    const taskId = String(params.taskId || params.task_id || "");
-    if (!taskId) {
-      send(rpcError(message.id, -32602, `${method} requires a valid taskId`));
-      return;
-    }
-    if (method === "tasks/get" || method === "tasks/result") {
-      const job = await readManagedTaskJob(runtime, taskId);
-      if (!job) {
-        send(rpcError(message.id, -32000, `Task not found: ${taskId}`));
-        return;
-      }
+    // ManagedJobManager independently enforces current tool and job ownership.
+    const job = await runtime.managedJobManager.read({ job_id: taskId, wait_ms: 0 }, context);
+    if (scope.cancelled) return;
+    if (!taskStatusForJob(job)) return unavailable();
+    if (method === "tasks/get") {
       const view = taskViewForJob(job, taskId);
-      if (method === "tasks/result") {
-        if (view.status === "working") {
-          send(rpcError(message.id, -32002, `Task is still running: ${taskId}`, { pollIntervalMs: view.pollIntervalMs }));
-          return;
-        }
-        if (view.status === "cancelled") {
-          send(rpcError(message.id, -32800, view.statusMessage));
-          return;
-        }
-        send(rpcResult(message.id, completeResult({ taskId, status: view.status, result: taskToolResult(job, MCP_SERVER_INFO) }, MCP_SERVER_INFO)));
-        return;
-      }
-      send(rpcResult(message.id, completeResult(view.status === "completed"
+      send(rpcResult(id, completeResult(view.status === "completed"
         ? { ...view, result: taskToolResult(job, MCP_SERVER_INFO) }
         : view, MCP_SERVER_INFO)));
       return;
     }
-    if (method === "tasks/cancel") {
-      const existing = await readManagedTaskJob(runtime, taskId);
-      if (!existing) {
-        send(rpcError(message.id, -32000, `Task not found: ${taskId}`));
-        return;
-      }
-      const result = await runtime.managedJobManager.cancel({ job_id: taskId }, { origin: "stdio" });
-      const job = await readManagedTaskJob(runtime, taskId);
-      if (!job) {
-        send(rpcError(message.id, -32000, `Task not found: ${taskId}`));
-        return;
-      }
-      const view = taskViewForJob(job, taskId);
-      send(rpcResult(message.id, completeResult({
-        ...view,
-        cancelled: view.status === "cancelled",
-        cancellationRequested: result?.cancellation_requested === true,
-      }, MCP_SERVER_INFO)));
-      return;
-    }
-    if (method === "tasks/update") {
-      // Local managed jobs accept no mid-flight input. Reporting success for an unsupported
-      // input response would let a client believe the task consumed it, so the request is
-      // rejected unless it carries nothing to deliver.
-      const inputResponses = params.inputResponses ?? params.input_responses;
-      if (inputResponses !== undefined && (!inputResponses || typeof inputResponses !== "object" || Array.isArray(inputResponses)
-        || Object.keys(inputResponses).length > 0)) {
-        send(rpcError(message.id, -32602, "Local tasks accept no input responses", { reason: "input_not_supported" }));
-        return;
-      }
-      const job = await readManagedTaskJob(runtime, taskId);
-      if (!job) {
-        send(rpcError(message.id, -32000, `Task not found: ${taskId}`));
-        return;
-      }
-      send(rpcResult(message.id, completeResult({}, MCP_SERVER_INFO)));
-      return;
-    }
-    send(rpcError(message.id, -32601, "Method not found"));
+    if (method === "tasks/cancel") await runtime.managedJobManager.cancel({ job_id: taskId }, context);
+    // No outstanding input keys. An ack never claims a cancellation took effect.
+    send(rpcResult(id, completeResult({}, MCP_SERVER_INFO)));
   } catch (error) {
-    send(rpcError(message.id, -32603, "Task operation failed", publicError(error, { verbose: verboseErrors })));
+    if (["not_found", "policy_denied", "permission_denied"].includes(error?.code ?? error?.data?.code)) return unavailable();
+    send(rpcError(id, -32603, "Task operation failed"));
   }
-}
-
-export function createBoundedStdioWriter({
-  inputStream,
-  outputStream,
-  maxQueuedBytes = MAX_STDIO_OUTPUT_QUEUE_BYTES,
-  reserveBytes = MAX_STDIO_OUTPUT_RESERVE_BYTES,
-  onOverload = () => {},
-  onFailure = () => {},
-}) {
-  if (!inputStream || !outputStream || !Number.isSafeInteger(maxQueuedBytes) || maxQueuedBytes < 1
-    || !Number.isSafeInteger(reserveBytes) || reserveBytes < 0) {
-    throw new TypeError("stdio writer requires input/output streams and a positive integer queue limit");
-  }
-  let queuedBytes = 0;
-  let overloaded = false;
-  let outputFailed = false;
-  let outputTail = Promise.resolve();
-  const writes = new Set();
-
-  const handleOutputError = (error) => {
-    if (outputFailed) return;
-    outputFailed = true;
-    try { onFailure(error); } catch {
-      // The output failure is already latched; diagnostics must not replace stream shutdown.
-    }
-    inputStream.destroy?.();
-  };
-  outputStream.on?.("error", handleOutputError);
-
-  const enqueue = (line, responseBytes) => {
-    queuedBytes += responseBytes;
-    if (queuedBytes >= maxQueuedBytes * 0.75) inputStream.pause?.();
-    let promise;
-    promise = outputTail.then(async () => {
-      if (!outputFailed && !overloaded) await writeLineRespectingBackpressure(outputStream, line);
-    }).catch((error) => {
-      handleOutputError(error);
-    }).finally(() => {
-      queuedBytes = Math.max(0, queuedBytes - responseBytes);
-      writes.delete(promise);
-      if (!overloaded && !outputFailed && queuedBytes < maxQueuedBytes / 2) inputStream.resume?.();
-    });
-    writes.add(promise);
-    outputTail = promise;
-    return promise;
-  };
-
-  const send = (message) => {
-    if (message === null || message === undefined || overloaded || outputFailed) return Promise.resolve(false);
-    const line = `${JSON.stringify(message)}\n`;
-    const responseBytes = Buffer.byteLength(line);
-    if (responseBytes <= maxQueuedBytes && queuedBytes + responseBytes <= maxQueuedBytes) {
-      return enqueue(line, responseBytes);
-    }
-    const details = { queuedBytes, responseBytes, maxQueuedBytes };
-    const rejection = rejectionFor(message, details);
-    if (rejection === null) {
-      // Notifications carry no request id, so there is nothing to answer; dropping one is
-      // bounded and must not cost the transport.
-      try { onOverload(details); } catch {
-        // Diagnostics must not change the drop decision.
-      }
-      return Promise.resolve(false);
-    }
-    const rejectionLine = `${JSON.stringify(rejection)}\n`;
-    const rejectionBytes = Buffer.byteLength(rejectionLine);
-    if (queuedBytes + rejectionBytes <= maxQueuedBytes + reserveBytes) {
-      try { onOverload(details); } catch {
-        // Diagnostics must not change the rejection decision.
-      }
-      return enqueue(rejectionLine, rejectionBytes);
-    }
-    // Even the rejection cannot be queued: the client stopped reading, so the stream
-    // cannot stay consistent. This is the only path that tears the transport down.
-    overloaded = true;
-    inputStream.pause?.();
-    try { onOverload(details); } catch {
-      // The overload state is already latched; a callback failure must not reopen input.
-    }
-    inputStream.destroy?.();
-    return Promise.resolve(false);
-  };
-
-  const waitForPendingWrites = async () => {
-    while (writes.size && !overloaded && !outputFailed) await Promise.allSettled([...writes]);
-  };
-  return {
-    send,
-    waitForPendingWrites,
-    get queuedBytes() { return queuedBytes; },
-    get overloaded() { return overloaded; },
-    get outputFailed() { return outputFailed; },
-  };
-}
-
-// A client that supplies a progress token is told the call is still alive; one that does not
-// pays nothing. Reporting stops when the operation settles, so no notification can trail the
-// response that answers the same request.
-async function withProgress(progressToken, label, send, run) {
-  const stop = createProgressReporter({
-    progressToken,
-    label,
-    emit: (params) => { send(progressNotification(params)); },
-  });
-  try {
-    return await run();
-  } finally {
-    stop();
-  }
-}
-
-// Every response with an id, including an existing error response, needs a bounded rejection if it cannot be queued.
-function rejectionFor(message, details) {
-  if (!message || typeof message !== "object" || Array.isArray(message)) return null;
-  if (!("id" in message) || message.id === null || message.id === undefined) return null;
-  return rpcError(message.id, MCP_LIMIT_EXCEEDED, "Response exceeds the stdio output queue limit", details);
-}
-
-function writeLineRespectingBackpressure(stream, line) {
-  return new Promise((resolvePromise, rejectPromise) => {
-    let callbackDone = false;
-    let drainDone = false;
-    let drainSeen = false;
-    let settled = false;
-    const cleanup = () => {
-      stream.off("drain", onDrain);
-      stream.off("error", onError);
-      stream.off("close", onClose);
-    };
-    const finishError = (error) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      rejectPromise(error);
-    };
-    const maybeFinish = () => {
-      if (settled || !callbackDone || !drainDone) return;
-      settled = true;
-      cleanup();
-      resolvePromise();
-    };
-    const onDrain = () => {
-      drainSeen = true;
-      drainDone = true;
-      maybeFinish();
-    };
-    const onError = (error) => finishError(error);
-    const onClose = () => finishError(new Error("stdio output closed before the response was flushed"));
-    stream.on("drain", onDrain);
-    stream.once("error", onError);
-    stream.once("close", onClose);
-    try {
-      const accepted = stream.write(line, (error) => {
-        if (error) return finishError(error);
-        callbackDone = true;
-        maybeFinish();
-      });
-      if (accepted) {
-        drainDone = true;
-        stream.off("drain", onDrain);
-      } else {
-        drainDone = drainSeen;
-      }
-      maybeFinish();
-    } catch (error) {
-      finishError(error);
-    }
-  });
 }
 
 function parseJsonRpcLine(line, send) {
@@ -679,34 +465,7 @@ function isJsonRpcMessage(value) {
 }
 
 function isJsonRpcId(value) {
-  return value === null || typeof value === "string" || (typeof value === "number" && Number.isFinite(value));
-}
-
-function createAuxiliaryRequestRunner({ inputState, pending, auxiliaryPending, send }) {
-  return async function runAuxiliaryRequest(message, operation) {
-    if (inputState.closed) return;
-    const key = jsonRpcIdKey(message.id);
-    if (key && (pending.has(key) || auxiliaryPending.has(key))) {
-      send(rpcError(message.id, -32600, "Duplicate in-flight JSON-RPC request id"));
-      return;
-    }
-    if (auxiliaryPending.size >= MAX_PENDING_TOOL_CALLS) {
-      send(rpcError(message.id, MCP_LIMIT_EXCEEDED, "Too many concurrent requests"));
-      return;
-    }
-    const callId = `stdio_aux_${randomBytes(16).toString("hex")}`;
-    if (key) auxiliaryPending.set(key, callId);
-    try {
-      await operation(callId);
-    } finally {
-      if (key) auxiliaryPending.delete(key);
-    }
-  };
-}
-
-function jsonRpcIdKey(value) {
-  if (!isJsonRpcId(value) || value === null) return "";
-  return `${typeof value}:${String(value)}`;
+  return typeof value === "string" || Number.isSafeInteger(value);
 }
 
 function asObject(value) {

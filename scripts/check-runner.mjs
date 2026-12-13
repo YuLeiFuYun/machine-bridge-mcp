@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { performance } from "node:perf_hooks";
 import { terminateProcessTreeAndWait, terminateProcessTreeWithEscalation } from "../src/local/process/tree-facade.mjs";
-import { BoundedOutput } from "../src/local/files/workspace-transaction.mjs";
+import { BoundedOutput } from "../src/local/process/bounded-output.mjs";
 import { releaseDiagnostic } from "./release-diagnostic.mjs";
 import { verificationChildEnvironment } from "./lib/verification.mjs";
 
@@ -23,6 +23,20 @@ const TASK_TIMEOUT_OVERRIDES = new Map([
   ["managed-jobs:test", 500_000],
 ]);
 const DIRECT_NODE_TOKEN = /^[A-Za-z0-9_./:@%+=,-]+$/;
+// Exact argv for the only ordered multi-process tests. A changed command or
+// lifecycle hook takes the ordinary npm path; never interpret shell syntax.
+const ORDERED_TESTS = new Map([
+  ["managed-jobs:test", [
+    "tests/managed-job-resource-idempotency-test.mjs",
+    "tests/managed-jobs-test.mjs",
+    "tests/managed-job-terminal-maintenance-test.mjs",
+  ]],
+  ["agent-audit:test", [
+    "tests/fixtures/agent-audit/regression.mjs",
+    "tests/fixtures/agent-audit/guidance.mjs",
+  ]],
+]);
+
 const SPARSE_PROGRESS_TASKS = new Map([
   ["self-test", ["local self-test phase started:", "local self-test phase completed:"]],
 ]);
@@ -142,6 +156,7 @@ async function executeVerificationPlan(options) {
     packageScripts = null,
     taskEnvironments = null,
     taskTimeouts = null,
+    onTaskSuccess,
     signal,
   } = options;
   if (!npmCli) throw new Error("check runner must run through npm so npm_execpath is available");
@@ -154,7 +169,7 @@ async function executeVerificationPlan(options) {
   let index = 0;
   while (index < tasks.length) {
     if (!parallel.has(tasks[index]) || workerCount === 1) {
-      const failure = await executeTask({ index, tasks, npmCli, cwd, env, verbose, stdout, spawnProcess, packageScripts, taskEnvironments, taskTimeouts, skipped, signal });
+      const failure = await executeTask({ index, tasks, npmCli, cwd, env, verbose, stdout, spawnProcess, packageScripts, taskEnvironments, taskTimeouts, skipped, signal, onTaskSuccess });
       if (failure) throwVerificationFailure(failure, stderr);
       index += 1;
       continue;
@@ -176,6 +191,7 @@ async function executeVerificationPlan(options) {
       packageScripts,
       taskEnvironments,
       taskTimeouts,
+      onTaskSuccess,
       skipped,
       signal,
     });
@@ -212,30 +228,44 @@ async function executeConcurrentRange(options) {
   return failures.sort((a, b) => a.index - b.index)[0] || null;
 }
 
-async function executeTask({ index, tasks, npmCli, cwd, env, verbose, stdout, spawnProcess, packageScripts, taskEnvironments, taskTimeouts = null, skipped = null, signal }) {
+async function executeTask({ index, tasks, npmCli, cwd, env, verbose, stdout, spawnProcess, packageScripts, taskEnvironments, taskTimeouts = null, skipped = null, signal, onTaskSuccess }) {
   const task = tasks[index];
   const invocation = taskInvocation(task, packageScripts, npmCli, cwd, env, taskEnvironments);
+  const steps = invocation.steps || [invocation.args];
+  const budget = taskTimeoutMs(task, taskTimeouts);
   const taskStartedAt = performance.now();
+  const elapsed = () => ((performance.now() - taskStartedAt) / 1000).toFixed(1);
   stdout.write(`[${index + 1}/${tasks.length}] ${invocation.label}\n`);
-  const result = await runTask({
-    invocation,
-    cwd,
-    verbose,
-    spawnProcess,
-    progressOutput: stdout,
-    progressPrefixes: SPARSE_PROGRESS_TASKS.get(task),
-    timeoutMs: taskTimeoutMs(task, taskTimeouts),
-    signal,
-  });
-  const elapsedSeconds = ((performance.now() - taskStartedAt) / 1000).toFixed(1);
-  if (result.error || result.code !== 0) return { index, task, elapsedSeconds, result };
-  const skip = skipReason(result.stdout);
+  let skip = "";
+  for (const args of steps) {
+    const start = performance.now();
+    const timeoutMs = budget - Math.floor(start - taskStartedAt);
+    if (timeoutMs <= 0) {
+      return { index, task, elapsedSeconds: elapsed(), result: { code: 124, error: new Error(`verification task timed out: ${task}`) } };
+    }
+    const step = { ...invocation, args };
+    if (steps.length > 1 && !COVERAGE_FIXTURE_TESTS.includes(args[0])) {
+      step.env = { ...step.env };
+      delete step.env.NODE_V8_COVERAGE;
+    }
+    const result = await runTask({
+      invocation: step, cwd, verbose, spawnProcess, progressOutput: stdout,
+      progressPrefixes: SPARSE_PROGRESS_TASKS.get(task), timeoutMs, signal,
+    });
+    if (steps.length > 1) {
+      stdout.write(`  ${process.platform} ${args[0]}: ${((performance.now() - start) / 1000).toFixed(1)}s (exit ${result.code})\n`);
+    }
+    if (result.error || result.code !== 0) return { index, task, elapsedSeconds: elapsed(), result };
+    skip ||= skipReason(result.stdout);
+  }
   if (skip) {
     stdout.write(`[${index + 1}/${tasks.length}] skipped ${task}: ${skip}\n`);
     skipped?.push({ task, reason: skip });
     return null;
   }
-  stdout.write(`[${index + 1}/${tasks.length}] completed ${task} in ${elapsedSeconds}s\n`);
+  try { onTaskSuccess?.(task); }
+  catch (error) { return { index, task, elapsedSeconds: elapsed(), result: { code: 1, error } }; }
+  stdout.write(`[${index + 1}/${tasks.length}] completed ${task} in ${elapsed()}s\n`);
   return null;
 }
 
@@ -243,7 +273,8 @@ function skipReason(output) {
   const text = typeof output?.text === "function" ? output.text() : "";
   const prefix = "MBM_TEST_SKIP:";
   for (const line of text.split(/\r?\n/)) {
-    if (line.startsWith(prefix)) return line.slice(prefix.length).trim().slice(0, 300);
+    const message = line.replace(/^# /, "");
+    if (message.startsWith(prefix)) return message.slice(prefix.length).trim().slice(0, 300);
   }
   return "";
 }
@@ -383,14 +414,16 @@ function taskInvocation(task, packageScripts, npmCli, cwd, env, taskEnvironments
     NO_COLOR: mergedEnvironment.NO_COLOR || "1",
   };
   const direct = directNodeInvocation(task, packageScripts);
-  if (direct) {
+  const ordered = orderedNodeTests(task, packageScripts);
+  if (direct || ordered) {
     return {
       executable: process.execPath,
-      args: direct.args,
+      args: direct?.args,
+      steps: ordered?.map((file) => [file]),
       env: {
         ...cleanEnvironment,
         npm_lifecycle_event: task,
-        npm_lifecycle_script: direct.script,
+        npm_lifecycle_script: packageScripts[task],
         npm_command: "run-script",
       },
       label: `node-direct ${task}`,
@@ -414,7 +447,15 @@ export function directNodeInvocation(task, packageScripts) {
   return { script, args: tokens.slice(1) };
 }
 
+function orderedNodeTests(task, scripts) {
+  const files = ORDERED_TESTS.get(task);
+  if (!files || !scripts || scripts[`pre${task}`] || scripts[`post${task}`]) return null;
+  return scripts[task] === files.map((file) => `node ${file}`).join(" && ") ? files : null;
+}
+
 export function directNodeTestFiles(task, packageScripts) {
+  const ordered = orderedNodeTests(task, packageScripts);
+  if (ordered) return [...ordered];
   const direct = directNodeInvocation(task, packageScripts);
   if (!direct || !direct.args.length) return [];
   if (direct.args[0] === "--test") {

@@ -3,7 +3,7 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { withCfProject } from "../src/local/deploy/cf-project.mjs";
 import { workerDeploymentSourceSnapshot } from "../src/local/deploy/worker-deployment.mjs";
-import { runCf } from "../src/local/deploy/shell.mjs";
+import { runCf } from "../src/local/deploy/cloudflare-cli.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export async function runWorkerDryRun(options = {}) {

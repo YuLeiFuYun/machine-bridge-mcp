@@ -5,7 +5,7 @@
 
 The project treats transport, authorization, local authority, and state removal as separate failure domains.
 
-`mcp-response-proxy:test` connects the production progress reporter, dispatch adapter and SSE serializer with a controlled scheduler, including numeric-zero/no-token controls and cancellation. `managed-jobs:test` includes stable resource-intent recovery, changed/deleted resources and step cwd, lock contention, plan tampering, legacy evidence and terminal-plan cleanup; real-runner fixtures complement the deterministic acceptance test. Git boundary tests validate empty/normal/invalid-revision results against the advertised schemas and require non-repository reads to fail through tool results. Stdio and Worker integrations distinguish malformed request containers from known-tool argument validation and prove rejected arguments never reach the daemon. These regressions detect contract composition failures that static catalog fingerprints cannot establish.
+`test:mcp` connects the production progress reporter, dispatch adapter and SSE serializer with a controlled scheduler, including numeric-zero/no-token controls and cancellation. `managed-jobs:test` includes stable resource-intent recovery, changed/deleted resources and step cwd, lock contention, plan tampering, legacy evidence and terminal-plan cleanup; real-runner fixtures complement the deterministic acceptance test. Git boundary tests validate empty/normal/invalid-revision results against the advertised schemas and require non-repository reads to fail through tool results. Stdio and Worker integrations distinguish malformed request containers from known-tool argument validation and prove rejected arguments never reach the daemon. These regressions detect contract composition failures that static catalog fingerprints cannot establish.
 
 ## Independent privacy and deployment boundaries
 
@@ -42,27 +42,28 @@ Arbitrary shell commands have no generic zero-resource bypass.
 
 ```sh
 npm run check:quick     # small developer feedback loop
-npm run check:fast      # release gate: static, unit, contract, and architecture feedback
-npm run check:platform  # fast plan plus cross-platform behavior and real-machine tests
+npm run check:fast      # preflight: static, unit, contract, and architecture feedback
+npm run check:platform  # platform behavior; source-only gates run in full
 npm run check           # complete suite; equivalent to check:full
 ```
 
 The explicit task lists live in `scripts/check-plan.mjs`.
-The runner applies a per-task timeout (180s default; 400s for `cf-project:test`; 300s for `self-test`, `worker-integration-test`, and `stdio:integration-test`) and escalates `SIGTERM` to `SIGKILL` after five seconds. `cf-project:test` is full-only; the fast plan no longer carries the Cloudflare project suite.
+The runner applies a per-task timeout (180s default; 600s for `cf-project:test` from the workflow bundle; 300s for `self-test`, `worker:integration-test`, and `stdio:integration-test`) and escalates `SIGTERM` to `SIGKILL` after five seconds. `cf-project:test` is full-only; the fast plan no longer carries the Cloudflare project suite.
 The fast plan retains static analysis, policy, architecture, contracts, and focused unit behavior.
-The platform plan adds process, service, browser/application, state, managed-job, cryptographic, and real-machine behavior tests needed on macOS and Windows.
+The platform plan omits only the seven source-only checks in `SOURCE_ONLY_CHECK_TASKS` (lint, syntax and generated content); it keeps type checking, builds and every behavior test in fast. It adds process, service, browser/application, state, managed-job, cryptographic, and real-machine behavior tests needed on macOS and Windows.
 The full-only plan adds the Cloudflare project suite, coverage, browser-broker integration, package/install, stdio, Worker/OAuth, and real-browser navigation suites.
 In particular, a green fast plan is not evidence that the npm tarball has correct 0644/0755 modes or installability; `package:test` builds the actual manifest and rejects unexpected packaged file modes, and the install suite validates the consumer artifact.
-`npm run check` remains the authoritative complete gate.
+`npm run check` remains the authoritative complete gate. Only a successful frozen full run yields the matching local receipt needed for candidate preparation. Follow [RELEASING.md](RELEASING.md) for the complete procedure.
 
 During `check:full`, the verification runner owns one private, generation-bound V8 coverage directory for the full invocation and passes it only to tasks that directly execute the curated standalone coverage fixtures; unrelated verification tasks never receive that coverage environment.
-The `coverage:test` gate reuses reports produced by those coverage-relevant tasks that already completed in that same invocation, then executes only coverage fixtures whose evidence is still missing before applying the unchanged module thresholds.
+Every curated fixture must have a producer before `coverage:test`. Ordered Node sequences run as exact argv steps with a shared task deadline; their individual timings include the OS. Unrecognized shell scripts and lifecycle hooks are never interpreted as those steps.
+Each producer writes a separate subdirectory. Only successful producers enter the completion record, and only after the last success can the gate reuse those reports. Missing fixture execution, changed report bytes, missing tasks or stale input identity fail closed before the unchanged thresholds are applied.
 The reuse context is parent-process-bound, permission-checked, tied to the exact coverage-input generation, and removed when the full plan settles.
 A standalone `npm run coverage:test` has no such context, creates its own private directory, executes its complete fixture list, and therefore remains independently authoritative.
 
 Windows publication hard-timeout coverage deliberately keeps deterministic barrier semantics separate from provider proof.
 The unit-level process-tree fixture requires `terminateProcessTreeAndWait()` to remain unsettled until the forced `taskkill.exe /PID ... /T /F` helper reaches terminal `close(0)` and to fail closed on helper failure or settlement timeout; it must not add a second post-success process-enumeration command whose own latency changes the meaning of that five-second barrier.
-`publish-npm:test` is the unchanged end-to-end resistant-descendant proof: after publication reports a confirmed hard timeout, the descendant that ignores graceful termination must be unable to execute its delayed marker.
+`test:release-unit` is the unchanged end-to-end resistant-descendant proof: after publication reports a confirmed hard timeout, the descendant that ignores graceful termination must be unable to execute its delayed marker.
 The Linux/macOS/Windows platform matrix is authoritative for that operating-system behavior; a local non-Windows pass cannot replace the hosted Windows result.
 
 Tests are verification inputs but are not npm tarball entries under the current `package.json.files` manifest.
@@ -117,9 +118,9 @@ Dedicated relay, debug, experimental-native-input, and trust-broker fixtures inj
 Standard `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` state, execution-surface provenance, and explicit verification controls such as `MBM_CHECK_CONCURRENCY` are not globally stripped because package/network tests, durable-carrier provenance, and verifier resource control legitimately depend on them.
 
 Resource-admission regressions are first-class fast and critical-coverage gates.
-`resource-admission:test` covers Green/Yellow/Red pressure, Linux `MemAvailable`/PSI parsing (`psi_io_full_avg10 >= 60`), disk headroom, adaptive sampling, shared resource-state JSON recovery on `MBM_IDENTITY_CHANGED`, fail-closed link/permission/content validation, stale ownership, priority aging, protected-queue diagnostics including the privacy-safe `drain_active` fairness signal, fit-aware bypass, and fixed CPU fan-out above the launch window (an eight-worker fixed request on an idle eight-core interactive host fails immediately as `cpu_request_exceeds_launch_window`).
+`test:process-resource` covers Green/Yellow/Red pressure, Linux `MemAvailable`/PSI parsing (`psi_io_full_avg10 >= 60`), disk headroom, adaptive sampling, shared resource-state JSON recovery on `MBM_IDENTITY_CHANGED`, fail-closed link/permission/content validation, stale ownership, priority aging, protected-queue diagnostics including the privacy-safe `drain_active` fairness signal, fit-aware bypass, and fixed CPU fan-out above the launch window (an eight-worker fixed request on an idle eight-core interactive host fails immediately as `cpu_request_exceeds_launch_window`).
 It also covers cwd contention scope, nested lease-envelope accounting, isolated process-group lease persistence until group exit, async-only host/ancestry/generation sampling, lock-external foreign PID reuse reclamation, current-process `process.pid` self-pruning protection, script-entrypoint classification, hardened light-command admission (`resource-light-command.mjs`), POSIX background `nice +5` wrapping, and canonical project-key hashing.
-`resource-build-root:test` covers Cargo/SwiftPM/Xcode build-root/job controls and lease release on preparation failure; `coverage:test` enforces per-module thresholds with generation-digest verification.
+`test:process-resource` covers Cargo/SwiftPM/Xcode build-root/job controls and lease release on preparation failure; `coverage:test` enforces per-module thresholds with generation-digest verification.
 Runtime/managed-job suites separately prove leases bind real process trees and release through close, cancellation, timeout, and detached-job cleanup.
 `full-access:test` uses an isolated resource coordinator, a synthetic healthy-host sampler, and an explicit ten-second process-admission budget for its internal `LocalRuntime`; its separate detached-job observation window remains five minutes.
 Settlement polling imports the production managed-job terminal classifier rather than maintaining a second status list, so recovered/expired/cancelled-before-start terminal states cannot become five-minute false hangs.
@@ -131,7 +132,7 @@ Runtime/job command deadlines still start after admission, while ordinary produc
 Owner-local process-session startup defaults to a ten-second cooperative wait; relay-origin `start_process` defaults to zero admission wait, performs one real admission decision, and returns retryable `unavailable` before spawn when pressure blocks it.
 Managed-job child steps default to ten minutes, may explicitly request up to six hours (`timeout_seconds=21600`), and start that execution timer only after resource admission.
 The runner's separate pre-spawn admission wait is capped by the shared thirty-minute durable-delivery contract; `read_job.current_phase=resource_admission` distinguishes that state from child execution, local/owner completed-step reads expose `resource_admission_ms` alongside total `duration_ms` while delegated non-owner reads omit that machine-user scheduling timing, and the release-contract suite binds the phase transition, owner-only timing projection, plus lease cleanup if post-admission status persistence fails.
-`runtime-handlers:test` asserts that ordinary `LocalRuntime` composition leaves both process-service overrides unset so those dynamic defaults are not accidentally replaced by a constructor constant.
+`test:runtime` asserts that ordinary `LocalRuntime` composition leaves both process-service overrides unset so those dynamic defaults are not accidentally replaced by a constructor constant.
 The resource-executing runtime in `agent-context-test` likewise uses an isolated coordinator, synthetic healthy-host sampling, and a ten-second test-only resource-admission budget; an architecture release contract prevents that deterministic isolation or short-bounded override from being silently removed.
 
 The process-parent probe contract is tested through injected platform command results, including the conservative `null` fallback when the bounded OS probe fails.
@@ -196,18 +197,18 @@ This guide does not duplicate every assertion or maintain a second historical te
 
 | Boundary | Focused checks | Required evidence |
 | --- | --- | --- |
-| Authorization and OAuth | `policy:test`, `operation-authorization:test`, `worker:integration-test` | Role ceilings, account/client/family revocation, current request authority after awaits, PKCE/DPoP, transactional nonce use, capacity-eviction persistence and durable revocation, rollback on queue-write failure, bounded persistence, denial before dispatch, and capability non-disclosure. |
-| MCP protocol and delivery | `mcp-protocol:test`, `mcp-controller:test`, `mcp-response-proxy:test`, `worker-runtime-infrastructure:test` | Current per-request metadata, bounded schemas/JSON, cancellation ownership, subscription capacity and release, same-daemon recovery within the original deadline, and rejection of removed protocol/session surfaces before effects. |
-| Relay continuity | `relay:test`, `relay-http-fallback:test`, `worker:integration-test` | Readiness before business calls, incumbent-preserving replacement, generation-bound liveness and takeover, retained results, acknowledgement expiry, and explicit stop-before-first-readiness settlement. |
-| Managed jobs | `managed-jobs:test`, `managed-job-output-redaction:test` | Durable acceptance/idempotency, dependency waiting and recovery, terminal result/status consistency, exact runner identity, cancellation/timeout trees, finally work, plan scrubbing, retention and resource-value redaction. |
-| Files and state | `atomic-fs:test`, `secure-file:test`, `state-root-retirement:test` | Lossless filesystem identity, bounded descriptor reads, symlink/hard-link denial, optimistic mutation, canonical collision rejection, no-overwrite publication, exact-generation rollback/removal and preservation of replacements. |
-| Processes and resources | `shell:test`, `resource-admission:test`, `full-access:test` | Literal argv, private execution roots, admission/lease lifetime, descendant termination, PID-reuse denial, child-error-before-close ownership and cleanup after terminal persistence. CPU/memory/network isolation remains reported as unenforced unless an actual OS boundary exists. |
-| Git | `git-commit:test`, `runtime-boundaries:test` | Filesystem-first metadata authorization, linked-worktree/alternate containment, bounded subprocesses, literal pathspecs, staged-only commits, hook/signing suppression, in-progress-operation refusal and compare-and-swap ref updates. |
-| Browser and Computer Use | `browser-bridge:test`, `browser-page-automation:test`, `browser-service-worker:test` | Pairing/authentication, current socket/tab/frame ownership, renderer lease expiry/cancellation before mutation, one-shot snapshot identity, actionability, mutation uncertainty, output bounds and secret suppression. See the opt-in live checks below. |
-| Native trust and SSH | `macos-trust:test`, `macos-native-build:test`, `ssh-key:test` | Root/session provenance, replay/expiry rejection, bounded native input, generation-bound cache/tamper handling, real key correspondence, private permissions and identity-bound rollback. Ordinary fixtures never enroll a real Secure Enclave key. |
-| Runtime and services | `self-test`, `control-plane-resilience:test` | Startup/takeover, ambiguous provider state, serialized service ownership, exact-version convergence, verified shutdown before releasing daemon ownership, reserved diagnostic capacity and primary-first cleanup errors. Injected platforms do not replace their provider matrix. |
+| Authorization and OAuth | `test:policy`, `test:security`, `worker:integration-test` | Role ceilings, account/client/family revocation, current request authority after awaits, PKCE/DPoP, transactional nonce use, capacity-eviction persistence and durable revocation, rollback on queue-write failure, bounded persistence, denial before dispatch, and capability non-disclosure. |
+| MCP protocol and delivery | `test:mcp`, `test:worker-unit` | Current per-request metadata, bounded schemas/JSON, cancellation ownership, subscription capacity and release, same-daemon recovery within the original deadline, and rejection of removed protocol/session surfaces before effects. |
+| Relay continuity | `test:platform-unit`, `test:runtime`, `worker:integration-test` | Readiness before business calls, incumbent-preserving replacement, generation-bound liveness and takeover, retained results, acknowledgement expiry, and explicit stop-before-first-readiness settlement. |
+| Managed jobs | `managed-jobs:test`, `test:process-resource` | Durable acceptance/idempotency, dependency waiting and recovery, terminal result/status consistency, exact runner identity, cancellation/timeout trees, finally work, plan scrubbing, retention and resource-value redaction. |
+| Files and state | `test:platform-unit`, `test:policy`, `test:files-git` | Lossless filesystem identity, bounded descriptor reads, symlink/hard-link denial, optimistic mutation, canonical collision rejection, no-overwrite publication, exact-generation rollback/removal and preservation of replacements. |
+| Processes and resources | `test:runtime`, `test:process-resource`, `full-access:test` | Literal argv, private execution roots, admission/lease lifetime, descendant termination, PID-reuse denial, child-error-before-close ownership and cleanup after terminal persistence. CPU/memory/network isolation remains reported as unenforced unless an actual OS boundary exists. |
+| Git | `test:files-git`, `test:runtime` | Filesystem-first metadata authorization, linked-worktree/alternate containment, bounded subprocesses, literal pathspecs, staged-only commits, hook/signing suppression, in-progress-operation refusal and compare-and-swap ref updates. |
+| Browser and Computer Use | `browser-bridge:test`, `browser-page-automation:test`, `test:browser-unit` | Pairing/authentication, current socket/tab/frame ownership, renderer lease expiry/cancellation before mutation, one-shot snapshot identity, actionability, mutation uncertainty, output bounds and secret suppression. See the opt-in live checks below. |
+| Native trust and SSH | `test:platform-unit` | Root/session provenance, replay/expiry rejection, bounded native input, generation-bound cache/tamper handling, real key correspondence, private permissions and identity-bound rollback. Ordinary fixtures never enroll a real Secure Enclave key. |
+| Runtime and services | `self-test`, `test:runtime` | Startup/takeover, ambiguous provider state, serialized service ownership, exact-version convergence, verified shutdown before releasing daemon ownership, reserved diagnostic capacity and primary-first cleanup errors. Injected platforms do not replace their provider matrix. |
 | Package and publication | `package:test`, `install:test`, `consumer-security:test` | Exact tarball identity, modes/links/inventory, ordinary consumer installation, dependency audit/SBOM, immutable release evidence, publication reconciliation and no claim of failure after confirmed success merely because cleanup warned. |
-| Privacy and CI | `privacy:test`, `privacy:history`, `workflow-policy:test`, `sarif-security:test` | Runtime and publication redaction, current/history scans, bounded workflow input, immutable Actions, least privilege, interpolation rejection and fail-closed SARIF analysis/rule/exception validation. |
+| Privacy and CI | `test:platform-unit`, `privacy:history`, `workflow-policy:test`, `test:security` | Runtime and publication redaction, current/history scans, bounded workflow input, immutable Actions, least privilege, interpolation rejection and fail-closed SARIF analysis/rule/exception validation. |
 
 Every named check is run as `npm run <name>`.
 Check the manifest for narrower suites; this map selects entry points rather than promising that one suite proves an entire domain.
@@ -268,7 +269,7 @@ Its intentional tamper operation uses a descriptor validated with `O_NOFOLLOW`/`
 Software-key/provenance stubs provide deterministic denial cases without hardware enrollment.
 
 
-`npm run ssh-key:test` exercises Ed25519/RSA generation, private-file permissions, public/private matching, validation-before-permission-normalization for invalid/mismatched existing pairs, symbolic-link denial, generation-bound descriptor chmod, no-replace hard-link installation, source-cleanup failure compensation, target replacement after link, partial pair installation, fresh state reload after the startup lock, registry conflicts/capacity, identity-bound two-file rollback after state-write failure, replacement preservation, and primary-before-cleanup failure causality.
+`npm run test:platform-unit` exercises Ed25519/RSA generation, private-file permissions, public/private matching, validation-before-permission-normalization for invalid/mismatched existing pairs, symbolic-link denial, generation-bound descriptor chmod, no-replace hard-link installation, source-cleanup failure compensation, target replacement after link, partial pair installation, fresh state reload after the startup lock, registry conflicts/capacity, identity-bound two-file rollback after state-write failure, replacement preservation, and primary-before-cleanup failure causality.
 Private key bytes and internal rollback identities must never appear in the public result.
 
 ## Opt-in live desktop and browser validation
@@ -279,7 +280,7 @@ Computer Use tests additionally cover snapshot publication/one-shot consumption,
 The cheap DevTools input/observation, browser Computer Use, service-worker, and application-automation fixtures are part of the fast plan rather than waiting for full/platform verification.
 DevTools session coverage also forces a debugger command promise to never settle, requires the bounded command deadline to detach and release the same-tab queue for a subsequent observation, and separately proves a timed-out trusted Input command remains post-dispatch and non-fallback-safe rather than becoming replay authority.
 A synthetic 6 MiB application PNG proves the image is omitted before snapshot publication when base64/MCP framing would exceed the 7 MiB result boundary, while the semantic snapshot remains usable and pixel authority is revoked.
-`process-nonreplayable:test` separately proves fixed local UI helpers retain definite pre-spawn failures with a fixed public message that cannot echo a lower-layer exception, and become non-retryable unknown outcomes after process start.
+`test:process-resource` separately proves fixed local UI helpers retain definite pre-spawn failures with a fixed public message that cannot echo a lower-layer exception, and become non-retryable unknown outcomes after process start.
 Before a release that changes local UI automation, run the macOS live smoke test on a machine where the invoking Node/terminal process has Accessibility permission:
 
 ```sh
@@ -289,7 +290,7 @@ npm run app-automation:live-test
 It opens Calculator, activates it through the fixed JXA helper, verifies structured JSON output, inspects main-window Accessibility controls with menu recursion disabled, clicks the `One` control, and quits the application.
 It is intentionally excluded from CI because macOS TCC permission and a graphical login session are host state.
 
-The deterministic `macos-background-input:test` forces the macOS helper state machine on every CI host so payload validation, mutation settlement, probe caching, and helper-result projection stay cross-platform.
+The deterministic `test:apps-computer` forces the macOS helper state machine on every CI host so payload validation, mutation settlement, probe caching, and helper-result projection stay cross-platform.
 Its exact compile-once cache-reuse assertion is POSIX/macOS-only because the production cache trust predicate requires POSIX executable mode bits; Windows cannot supply that permission evidence through `chmod`, so the Windows fixture must not reinterpret a synthetic cache file as a trusted macOS executable.
 
 Changes to the experimental snapshot-bound native macOS input path have a stronger opt-in fixture.
@@ -310,9 +311,9 @@ Do not enumerate, read, or mutate unrelated existing tabs.
 In both modes, inspect and reuse refs, exercise waits/forms/trusted input/open Shadow DOM/screenshots, verify final live DOM, and close the fixture tab.
 
 
-`npm run control-plane-resilience:test` is the focused accident-regression gate.
+`npm run test:runtime` is the focused accident-regression gate.
 It exercises synchronous/asynchronous audit failures, cached-state invalidation after external alteration, count- and byte-bounded retention anchoring, POSIX/Windows process-tree fallbacks, escalation-supervisor exception isolation, mixed transient/durable Worker capacity, and the shared 30+2 / 14+2 control-plane admission contract.
-`npm run security-audit:test` additionally runs two independent audit workers against one owner-only state file and requires continuous sequence numbers with no lost events, covering the lock release/acquire race.
+`npm run test:security` additionally runs two independent audit workers against one owner-only state file and requires continuous sequence numbers with no lost events, covering the lock release/acquire race.
 Both are part of the fast plan rather than coverage-only evidence.
 
 - control-plane resilience under host pressure: local event-loop stalls versus genuine relay silence, fresh-heartbeat recovery grace, asynchronous process-group identity capture before `SIGTERM`, bounded post-signal revalidation, draining-process visibility after result settlement, two reserved diagnostic slots at both Worker and local layers under mixed transient/durable ordinary-call saturation, non-blocking audit dispatch, batched Worker persistence, queue/drop health, warning suppression, and privacy-safe audit projection;
@@ -371,9 +372,10 @@ A pre-completion stall, nonzero exit, or inability to terminate remains a failur
 The deterministic lifecycle regression covers all four states for both adapters, and `worker:types` additionally requires the newly generated declaration file.
 
 GitHub Actions uses the pinned Node 26/npm 12 baseline in three execution paths.
-Ubuntu runs `check:full` and verifies local candidate acceptance. macOS and Windows run `check:platform` plus the installed-package smoke test, preserving platform coverage without repeating every Worker, browser, and package integration fixture three times.
-A separate package-audit job scans reachable Git history, audits complete and production dependency graphs, verifies registry signatures and attestations, validates a CycloneDX SBOM under the runner temporary directory; the local/full gate independently runs `sbom:test` through the pinned npm CLI, repeats the isolated installation test, and performs a package dry run.
-Because Node 26 currently bundles npm 11, every npm execution job downloads the exact npm 12.0.2 tarball, rejects redirects, verifies its recorded SHA-512 SRI, and exposes a direct launcher for that verified CLI through `GITHUB_PATH`.
+Ubuntu runs `check:full`, including the installed-package smoke and the source CycloneDX `sbom:test` gate. macOS and Windows run `check:platform` plus their own installed-package smoke. Each platform verifies its own service and filesystem behavior.
+The Ubuntu package-audit job alone runs `npm run consumer-security:test -- --verify-acceptance`. It checks Git content, promotion and exact tarball hashes against the current acceptance record, then installs those same normalized bytes in an isolated consumer project with lifecycle scripts disabled. Its audit, signatures and CycloneDX graph are independent of the workspace.
+That job also scans reachable Git history, audits the root and production graphs plus the separate private Cloudflare lock, checks source signatures and attestations, emits the source SBOM under the runner temporary directory, and runs the source package dry run.
+Every npm execution job downloads the exact npm 12.0.2 tarball, rejects redirects, verifies its recorded SHA-512 SRI and exposes the hardened launcher through `GITHUB_PATH` rather than relying on the runner's bundled npm.
 Isolated session tests put a competing npm earlier in the inherited PATH and prove nested calls retain the verified CLI, including paths with spaces and apostrophes on POSIX; publication fixtures also verify propagation to each stage without registry mutation.
 Separate pinned workflows validate governance titles, dependency changes, CodeQL, OpenSSF Scorecard, and the Workflow Policy Gate itself.
 The dependency-free gate reads every workflow through bounded no-follow/single-link checks.
@@ -384,7 +386,7 @@ Third-party Actions remain pinned to immutable commits, SARIF findings fail clos
 
 The repository-level `.gitattributes` forces executable workflow `.yml` and `.yaml` files to LF at checkout.
 `workflow-policy:test` asks Git for the effective `text` and `eol` attributes, so a missing or shadowed pattern fails before a Windows runner can silently materialize CRLF.
-`release-diagnostic:test` sends hostile CR/LF, terminal controls, token-like values, credential-bearing URLs, email addresses, and home paths through the release event boundary; the serialized JSON must parse back to the same two fields, contain no literal second line, retain the configured bound, and preserve redaction.
+`test:release-unit` sends hostile CR/LF, terminal controls, token-like values, credential-bearing URLs, email addresses, and home paths through the release event boundary; the serialized JSON must parse back to the same two fields, contain no literal second line, retain the configured bound, and preserve redaction.
 Architecture tests inventory every top-level release failure sink and require JSON serialization at the final console boundary.
 The macOS trust test performs intentional tampering only through an `O_NOFOLLOW` descriptor that is validated with `fstat` and closed in `finally`.
 
@@ -416,19 +418,19 @@ Exact runtime install-script approvals are version-bound, so a Wrangler/workerd 
 A Wrangler-only or Miniflare-only patch that retains the same workerd build must prove that the existing single exact approval still matches the lockfile.
 `npm run install:test` requires npm 12, installs the real tarball from a package-free directory into an isolated global prefix with the documented options, verifies the packaged npm engine requirement, rejects blocked-script warnings, confirms optional `fsevents` is absent, verifies `--version`, then runs the installed CLI with zero arguments from an isolated workspace/state root.
 Hardened bootstrap downloads distinguish a 60-second no-progress failure from a slow transfer that continues making progress, while retaining an independent absolute attempt ceiling; install smoke is therefore allowed to exceed one minute on a degraded registry path without treating sustained progress as a retryable stall.
-A fake Wrangler JavaScript entrypoint terminates at a controlled deployment boundary, so the probe exercises startup without mutating a live account.
-Package testing is full-plan-only; installation smoke runs in the Ubuntu full plan, the macOS/Windows platform plan, and package audit.
+The installed stdio test clears the ten-second shutdown timer on close. The zero-argument CLI probe injects a controlled Worker-deployment boundary and traps service-manager calls without modifying an account.
+Package testing is full-plan-only; installation smoke runs once inside Ubuntu full and once after the platform plan on each of macOS and Windows. The separate Ubuntu package audit verifies local candidate acceptance and runs consumer security against the same normalized tarball.
 
 The complete plan deliberately starts with the real `sbom:test` before the ordinary fast/platform tasks.
 Besides validating CycloneDX shape, this makes npm's own dependency-tree validation a cheap generation preflight: a checkout whose ignored `node_modules` still reflects an older manifest/lock fails before managed-job, coverage, install, browser, or Worker integration work.
-Canonical GitHub/npm publication additionally runs hardened lockfile-only `npm ci`; the early SBOM gate remains useful for normal developer/CI runs and for detecting any later dependency-tree drift.
+Only the npm publication path rebuilds the checkout using hardened `npm ci`. GitHub publication requires successful exact-commit provider checks and revalidates the accepted bytes, not a second local full suite.
 
 `npm run lint` uses ESLint as a semantic JavaScript correctness gate rather than a style formatter.
 It covers the Node CLI/runtime, shared runtime contracts, repository scripts, tests, and packaged browser extension and rejects undefined identifiers in function bodies that `node --check` cannot detect.
 `syntax-check.mjs` scans the same shared JavaScript root rather than leaving cross-runtime modules outside parser coverage.
 A dedicated lint-gate self-test proves that local Node, shared runtime, and browser configurations reject a synthetic undefined binding while accepting the service-worker `importScripts` global, and also requires unused imports to be rejected on the shared surface.
-A focused `shell:test` requires Wrangler to run through the current Node executable and its package JavaScript entrypoint rather than a `.cmd` or shell shim.
-Architecture tests require `shell:test`, `lint:test`, `lint`, and `install:test` to remain in the complete check pipeline and reject non-exact direct dependency ranges.
+A focused `test:runtime` requires Wrangler to run through the current Node executable and its package JavaScript entrypoint rather than a `.cmd` or shell shim.
+Architecture tests require `test:runtime`, `lint:test`, `lint`, and `install:test` to remain in the complete check pipeline and reject non-exact direct dependency ranges.
 
 The stdio integration test also sends an oversized line, verifies bounded rejection, and confirms that the next valid request is still processed.
 Worker request-body tests use pull-counted streams and require immediate `ReadableStream.cancel()` after a declared or observed limit violation, proving that byte retention and execution work are both bounded.
@@ -451,16 +453,16 @@ These source-shape checks are deliberately supplementary: behavior, denial, race
 Tests must not depend on a fixed CI job count when the actual invariant is that every npm job uses the same verified bootstrap.
 ## MCP delivery and conformance coverage
 
-`npm run mcp-protocol:test` exercises the MCP `2026-07-28` shared contract: per-request version/capability metadata, discovery/cache/result metadata, bounded open-JSON validation, subscription filters, and result projection.
+`npm run test:mcp` exercises the MCP `2026-07-28` shared contract: per-request version/capability metadata, discovery/cache/result metadata, bounded open-JSON validation, subscription filters, and result projection.
 The shared protocol module exports no executable older-version branch.
-`npm run mcp-controller:test` then covers current request dispatch, role-visible tool/schema validation, request-scoped SSE, subscription acknowledgement/completion, removed-method rejection, structured tool failures, and private cancellation-control consumption without any initialization/session/replay state.
+`npm run test:mcp` then covers current request dispatch, role-visible tool/schema validation, request-scoped SSE, subscription acknowledgement/completion, removed-method rejection, structured tool failures, and private cancellation-control consumption without any initialization/session/replay state.
 
-`npm run mcp-response-proxy:test` is the deterministic transport-ownership proof.
+`npm run test:mcp` is the deterministic transport-ownership proof.
 It drives both public response-body cancellation and `Request.signal` abort against a synthetic Durable Object fetcher, requires exactly one random request-scoped stream capability, proves caller-supplied internal capability headers are replaced, binds cancel to the direct request's capability, closes the public stream after queued data drains, and proves the credential-free cancel control carries neither Authorization nor DPoP.
 This test is authoritative for proxy callback semantics because local Wrangler/workerd does not reliably surface a raw client TCP close as a Worker request-abort callback.
 A release candidate must still exercise real stream-close cancellation on the deployed edge.
 
-`npm run worker-runtime-infrastructure:test` covers transient pending-call ownership/rebind/expiry, result-owner versus late-ownerless versus stale-channel settlement, current-only runtime alarms, current CORS/header boundaries, stateful burst limiting, gateway failures, separate daemon-execution/Worker-settlement deadlines, channel isolation, output/log maintenance, and privacy-safe observability.
+`npm run test:worker-unit` covers transient pending-call ownership/rebind/expiry, result-owner versus late-ownerless versus stale-channel settlement, current-only runtime alarms, current CORS/header boundaries, stateful burst limiting, gateway failures, separate daemon-execution/Worker-settlement deadlines, channel isolation, output/log maintenance, and privacy-safe observability.
 New-call daemon recovery is exercised independently from already-dispatched same-daemon rebind: a ready channel returns immediately; a brief recovery wakes bounded waiters; timeout and client abort remove waiter state; the shared fifteen-second new-call recovery budget is deducted from the same absolute execution/settlement envelope rather than added in front of it; a call whose remaining execution window is consumed by recovery fails retryably before dispatch; malformed elapsed values cannot enlarge the budget.
 Pending-call regressions separately prove same-instance `resume_calls_ack.missing_ids` settlement: a daemon-proven non-delivery may preserve the original pending record for one same-ID transport redelivery, while a record without a safe redelivery path keeps the retryable no-side-effect fallback.
 The same deterministic clock fixture proves that a reconnect may extend only result settlement by the fixed fifteen-second delivery grace, repeated handovers do not accumulate that grace, and a call whose original settlement deadline was already at the ordinary ceiling still receives that one delivery-only window.
@@ -472,7 +474,7 @@ The same fixture verifies that owner `server_info` preserves the dispatched `act
 It explicitly requires removed `Mcp-Session-Id` and `Last-Event-ID` browser preflights to fail and contains no persisted MCP delivery/session store.
 Removed initialization requests cannot create runtime storage.
 
-`npm run managed-job-output-redaction:test` is the fast pure-function privacy gate for Managed Job capture redaction.
+`npm run test:process-resource` is the fast pure-function privacy gate for Managed Job capture redaction.
 It rejects empty/non-string/malformed literal-pattern inputs consistently across ordinary replacement and truncation-tail protection, proves that a truncated protected-value prefix is removed rather than emitted, and covers overlapping byte, path, literal, and cross-class protected values so the longest match wins across resources.
 The slower `managed-jobs:test` retains the end-to-end resource-path, resource-value, aggregate-capture, and runner-cleanup cases.
 
@@ -490,26 +492,26 @@ A new unrelated failure or an expected-failure check that now passes fails the r
 The checkout must be a real directory with a committed lockfile and installed dependencies; missing or cleaned checkouts fail before Worker startup rather than surfacing as an ambiguous spawn error.
 Treat the alpha runner as an external audit tool: record its exact commit, inspect its own `npm audit` result, run it only against the loopback proxy, and remove the checkout afterward.
 
-`npm run tool-arguments:test` compiles all tool schemas under the bounded JSON Schema 2020-12 subset and covers type, range, length, array, object, pattern, enum, conditional/composition, unsupported dialect/keyword, external `$ref`, depth, node-count, issue-count, and value-redaction behavior.
+`npm run test:policy` compiles all tool schemas under the bounded JSON Schema 2020-12 subset and covers type, range, length, array, object, pattern, enum, conditional/composition, unsupported dialect/keyword, external `$ref`, depth, node-count, issue-count, and value-redaction behavior.
 Worker and stdio integration additionally prove malformed calls are rejected before daemon/local side effects.
 
-Every candidate closeout requires fresh fast and full plans after the final packaged-source change; an earlier green run from another prerelease or pre-documentation tree is not terminal evidence.
+A candidate needs one frozen `check:full` after the final change and its matching fresh receipt; fast is only a preflight, and an earlier green run from another prerelease or pre-documentation tree is not terminal evidence.
 
 ### Request-scoped delivery regressions
 
-`mcp-controller:test`, `mcp-response-proxy:test`, `worker-runtime-infrastructure:test`, and Worker integration jointly prevent client-visible session/replay state from returning.
+`test:mcp`, `test:worker-unit`, and Worker integration jointly prevent client-visible session/replay state from returning.
 They require bounded in-memory pending-call admission, current per-request metadata, deterministic response-reader/request-abort cancellation, pre-aborted dispatch rejection even when a daemon is already ready, SSE closure on success and privacy-safe stream failure when result encoding or error projection throws, unguessable internal cancellation capabilities, same-daemon transient rebind, absence of persisted MCP delivery budgets, and negative coverage for removed session/recovery headers.
 `ci-bootstrap:test` separately executes the hardened npm bootstrap in a synthetic fresh checkout with no `node_modules`, proving that pre-install proxy validation is reachable without package imports.
 
 ### Browser pairing and bootstrap security regressions
 
 The browser suite covers the final bootstrap and already-paired authentication contracts end to end: process-owned ephemeral pairing listener, fragment stripping before extension messaging, init-HMAC-before-pending-allocation, server proof before WebSocket upgrade, one-time proof consumption, replay idempotence, exact current schema-3/auth-2 persisted-state validation, and fail-closed rejection of retired or incomplete pairing migration state.
-`browser-broker-auth:test`, `browser-pairing-content:test`, `browser-pairing-launch:test`, `browser-cli-pairing:test`, `browser-service-worker:test`, `browser-identity:test`, and `browser-bridge:test` are all in the fast plan.
+`test:browser-unit`, and `browser-bridge:test` are all in the fast plan.
 The CLI pairing regression specifically requires `browser setup` to open the same ephemeral fragment bootstrap used by the MCP pair action while keeping its printed `pairing_url` sanitized, and requires opener failure to close the listener.
 
 Browser page-action timing also has an explicit background-throttling regression.
 The page-automation fixture disables renderer `setTimeout` while exposing the packaged extension timing-message shape, then requires a geometry-checked DOM click to settle without dropping deterministic scroll/stable-box/pointer-hit validation.
-`browser-service-worker:test` pins the other half of that boundary: only the current extension sender may request an internal delay, and the request must be an exact integer from 1 through 250 ms.
+`test:browser-unit` pins the other half of that boundary: only the current extension sender may request an internal delay, and the request must be an exact integer from 1 through 250 ms.
 This prevents hidden/background renderer timer throttling from turning an otherwise completed action into a broker timeout without weakening the conservative mutation-settlement rules.
 
 Worker security tests cover signed account-admin bodies with both declared and chunked oversize inputs, including zero pulls for declared oversize and cancellation after the streaming limit.
@@ -529,14 +531,14 @@ Authentication tests cover TTL minus one, exact TTL, TTL plus one, and expiry be
 
 `npm run check:changed -- --plan` reports selected and unselected fast checks using transitive static imports, literal require calls and file URLs. Omitting `--plan` runs that advisory selection. Configuration changes, parsing failures and source changes with no reachable test entry point fall back to the full fast plan. Dynamic paths remain outside its proof; it never writes a full-verification receipt or replaces platform, packaging, deployed-edge or release checks.
 
-`affected-checks:test` covers transitive and deleted dependencies, unrelated tests, documentation selection and conservative fallback. `agent-audit:test` covers nearest-rule budgeting, memory/link/read limits, cancellation, lexical bounds and exact indentation. `test:agent` follows the real runtime through context discovery, a hash-guarded edit and stale-write rejection, then replaces the caller of an accepted durable job and verifies one final side effect. It also checks recovery ordering and unknown effect evidence. `agent-evals:test` now combines those production-backed contract checks with a generic scorer over a thirteen-case synthetic fixture set covering context discovery, forbidden routes, stale browser snapshots, bounded process-output continuation, managed-job unknown outcomes, budget exhaustion, missing terminal state, and no-replay recovery. The scorer returns `pass`, `fail`, or `unknown`, enforces required/forbidden tool use and no-replay-after-unknown rules, and aggregates tool calls, latency, input/output tokens, and USD cost from prerecorded traces. Deterministic CI never invokes an external model; therefore these results validate the trace oracle and fixture set, not general model reasoning, live provider quality, or an upstream benchmark score.
+`test:checks` covers transitive and deleted dependencies, unrelated tests, documentation selection and conservative fallback. `agent-audit:test` covers nearest-rule budgeting, memory/link/read limits, cancellation, lexical bounds and exact indentation. `test:agent` follows the real runtime through context discovery, a hash-guarded edit and stale-write rejection, then replaces the caller of an accepted durable job and verifies one final side effect. It also checks recovery ordering and unknown effect evidence. `test:agent` now combines those production-backed contract checks with a generic scorer over a thirteen-case synthetic fixture set covering context discovery, forbidden routes, stale browser snapshots, bounded process-output continuation, managed-job unknown outcomes, budget exhaustion, missing terminal state, and no-replay recovery. The scorer returns `pass`, `fail`, or `unknown`, enforces required/forbidden tool use and no-replay-after-unknown rules, and aggregates tool calls, latency, input/output tokens, and USD cost from prerecorded traces. Deterministic CI never invokes an external model; therefore these results validate the trace oracle and fixture set, not general model reasoning, live provider quality, or an upstream benchmark score.
 
 The shared development parser in `scripts/lib/verification.mjs` feeds both semantic architecture inspection and dependency analysis. Tool catalog identity is hash-bound and must advance generation when changed from either HEAD or the previous reachable release tag. A real temporary Git repository covers committed changes, excludes the candidate tag, and rejects missing release history. Real stdio fixtures verify project instructions, Git stdout, stable policy-visible catalogs before and after advisory resolution, directly callable non-core tools, and immediate subscription completion, rather than mocks with incompatible result fields.
 
 ## Comparative-maintenance regressions
 
 The revision-bound rationale is in [COMPARATIVE_REVIEW.md](COMPARATIVE_REVIEW.md).
-Run npm run output-buffer:test for pre-allocation bounds, independent producer snapshots and 200 deterministic partition cases; runtime-infrastructure:test and process-output:test retain UTF-8 and continuation integration. network-retry:test counts actual successful writes whose stdout/stderr resembles a transient error. check-runner:test requires a real npm malformed-manifest failure to preserve EJSONPARSE diagnostics. workflow-policy:test derives mutation anchors from action identity so immutable pin refreshes still exercise policy denial rather than fail on a stale fixture.
+Run `npm run test:shared` for pre-allocation bounds, independent producer snapshots and 200 deterministic partition cases; test:runtime and test:process-resource retain UTF-8 and continuation integration. test:release-unit counts actual successful writes whose stdout/stderr resembles a transient error. test:checks requires a real npm malformed-manifest failure to preserve EJSONPARSE diagnostics. workflow-policy:test derives mutation anchors from action identity so immutable pin refreshes still exercise policy denial rather than fail on a stale fixture.
 
 The SARIF gate regression also validates both real checked-in exception documents against a completed zero-finding report, so invalid or expired exceptions fail locally before release CI.
 Final workflow discovery uses a clean Git worktree; ignored helper scripts are not additional project languages.

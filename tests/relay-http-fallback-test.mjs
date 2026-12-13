@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import relayContract from "../src/shared/relay-contract.json" with { type: "json" };
+import { testInitialRelaySettlement } from "./relay-startup-cases.mjs";
 import { EventEmitter } from "node:events";
 import { testRelayRetryPolicy } from "./relay-http-retry-cases.mjs";
 import { testExecutedIdleRelayBudget } from "./relay-http-budget-cases.mjs";
@@ -1165,6 +1166,7 @@ class FakeHttpRelay extends FakeRelayBase {
   constructor(options) { super(options); this.kind = "https"; FakeHttpRelay.instances.push(this); }
 }
 
+await testInitialRelaySettlement({ ManualScheduler, FakeWebSocketRelay, FakeHttpRelay, ORIGIN, SERVER, VERSION, NOW });
 await testRelayRetryPolicy({ ManualScheduler, runNext, fakeHttpRequest, MemoryStorage, ORIGIN, SERVER, VERSION, NOW });
 await testExecutedIdleRelayBudget();
 await testSignedHttpRelayAuthentication();

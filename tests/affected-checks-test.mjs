@@ -17,6 +17,11 @@ test("affected check selection follows transitive source imports and docs/config
     "test:agent": "node --test tests/agent-evals-test.mjs",
     "test:apps-computer": "node --test tests/symbol-outline-test.mjs",
   }, readSource: (path) => source.get(relative(root, path).replaceAll("\\", "/")) };
+  const compound = selectAffectedChecks({
+    ...options, changedPaths: ["tests/fixtures/agent-audit/guidance.mjs"],
+    packageScripts: { ...options.packageScripts, "agent-audit:test": "node tests/fixtures/agent-audit/regression.mjs && node tests/fixtures/agent-audit/guidance.mjs" },
+  });
+  assert(new Set(compound.selected).has("agent-audit:test"));
   const transitive = selectAffectedChecks({ ...options, changedPaths: ["src/shared/value.mjs"] });
   assert(new Set(transitive.selected).has("test:agent"));
   assert(!new Set(transitive.selected).has("test:apps-computer"));

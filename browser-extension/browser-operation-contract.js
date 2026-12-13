@@ -66,25 +66,33 @@
   }
   function methodMayMutate(method) { return typeof method === "string" && MUTATING_METHODS.has(method); }
   const SETTLEMENT_VALUES = new Set(["not_started", "unknown", "applied", "unchanged"]);
+  // The unpacked extension is isolated from Node imports. The VM-to-broker
+  // contract test compares these complete vocabularies on both sides.
+  const activationSettlements = Object.freeze({
+    before_activation: "not_started", activation_attempted: "unknown", activated: "unknown",
+    focus_attempted: "unknown", focused: "applied",
+  });
   function exactSettlement(value) { return typeof value === "string" && SETTLEMENT_VALUES.has(value) ? value : ""; }
-  function responsePayload({ id, ok, result, error = "", method = "", maxBytes, settlement = "" }) {
+  function responsePayload({ id, ok, result, error = "", method = "", maxBytes, settlement = "", phase = "" }) {
     const mutatingSuccess = ok === true && methodMayMutate(method);
-    const declared = exactSettlement(settlement);
+    const activation = method === "manage_tabs" && typeof phase === "string" && Object.hasOwn(activationSettlements, phase);
+    const declared = activation ? activationSettlements[phase] : exactSettlement(settlement);
+    const progress = activation ? { settlement: declared, phase } : declared ? { settlement: declared } : {};
     let payload;
     try {
       payload = JSON.stringify({ type: "response", id, ok,
-        ...(ok ? { result } : { error, ...(declared ? { settlement: declared } : {}) }) });
+        ...(ok ? { result } : { error, ...progress }) });
     }
     catch {
       payload = JSON.stringify({ type: "response", id, ok: false,
         error: mutatingSuccess ? MUTATION_RESULT_SETTLEMENT_UNKNOWN : "browser result could not be serialized",
-        ...(mutatingSuccess ? { settlement: "unknown" } : declared ? { settlement: declared } : {}) });
+        ...(mutatingSuccess ? { settlement: "unknown" } : progress) });
     }
     const resultLimit = Number.isSafeInteger(maxBytes) && maxBytes > 0 ? maxBytes : 0;
     if (resultLimit === 0 || new TextEncoder().encode(payload).byteLength > resultLimit) {
       payload = JSON.stringify({ type: "response", id, ok: false,
         error: mutatingSuccess ? MUTATION_RESULT_SETTLEMENT_UNKNOWN : "browser result exceeds maximum size",
-        ...(mutatingSuccess ? { settlement: "unknown" } : declared ? { settlement: declared } : {}) });
+        ...(mutatingSuccess ? { settlement: "unknown" } : progress) });
     }
     return payload;
   }
@@ -94,6 +102,7 @@
       exactNonNegativeInteger, exactBoolean, exactBoundedInteger, exactImageFormat, exactOptionalSha256,
       exactOptionalText, requiredSnapshotAuthorityString, requiredSnapshotViewport,
       exactOptionalAuthorityString, methodMayMutate, responsePayload,
+      mutatingMethods: Object.freeze([...MUTATING_METHODS]), settlements: Object.freeze([...SETTLEMENT_VALUES]), activationSettlements,
     }),
     configurable: false,
   });

@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import os from "node:os";
+import { HOME_PATHS } from "../core/log-home-paths.mjs";
 import path from "node:path";
 import { isPlainRecord } from "../../shared/records.mjs";
 import { createDeviceIdentity } from "./device-identity.mjs";
@@ -90,7 +90,7 @@ function randomToken(prefix) {
 }
 
 export function redactState(state) {
-  const clone = redactHomeInValue(JSON.parse(JSON.stringify(state)), os.homedir());
+  const clone = redactHomeInValue(JSON.parse(JSON.stringify(state)));
   redactDeviceIdentityState(clone.worker);
   if (clone.worker?.oauthTokenVersion) clone.worker.oauthTokenVersion = "<redacted>";
   if (clone.resources && typeof clone.resources === "object") {
@@ -118,19 +118,19 @@ function redactDeviceIdentityState(worker) {
   }
 }
 
-function redactHomeInValue(value, home = os.homedir()) {
+function redactHomeInValue(value) {
   if (typeof value === "string") {
-    if (!home) return value;
-    const caseInsensitive = process.platform === "darwin" || process.platform === "win32";
-    const comparableValue = caseInsensitive ? value.toLowerCase() : value;
-    const comparableHome = caseInsensitive ? home.toLowerCase() : home;
-    const insideHome = comparableValue === comparableHome
-      || comparableValue.startsWith(`${comparableHome}${path.sep}`);
-    return insideHome ? `~${value.slice(home.length)}` : value;
+    const insensitive = process.platform === "darwin" || process.platform === "win32";
+    const home = HOME_PATHS.find((candidate) => {
+      if (value.length !== candidate.length && value[candidate.length] !== path.sep) return false;
+      const prefix = value.slice(0, candidate.length);
+      return insensitive ? prefix.toLowerCase() === candidate.toLowerCase() : prefix === candidate;
+    });
+    return home ? `~${value.slice(home.length)}` : value;
   }
-  if (Array.isArray(value)) return value.map((item) => redactHomeInValue(item, home));
+  if (Array.isArray(value)) return value.map(redactHomeInValue);
   if (value && typeof value === "object") {
-    for (const key of Object.keys(value)) value[key] = redactHomeInValue(value[key], home);
+    for (const key of Object.keys(value)) value[key] = redactHomeInValue(value[key]);
   }
   return value;
 }

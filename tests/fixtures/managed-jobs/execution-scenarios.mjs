@@ -475,6 +475,10 @@ export async function runManagedJobExecutionScenarios(context = {}) {
       && coherentTerminalRead.result_persisted === true
       && coherentTerminalRead.artifact_cleanup_pending === true,
     "read_job combined an active status generation with a newer terminal result generation");
+    const cancelledAfterResult = manager.cancel({ job_id: delayedId });
+    assert(cancelledAfterResult.status === "succeeded" && cancelledAfterResult.already_finished
+      && !cancelledAfterResult.cancellation_requested && !(await exists(join(delayedDir, "cancel"))),
+    "cancel_job ignored the active runner's already durable result");
     const remoteTerminalRead = manager.read({ job_id: delayedId }, relayOwnerContext());
     assert(remoteTerminalRead.host_turn_handoff_recommended === false && remoteTerminalRead.status_polling_mode === "terminal",
       "remote terminal read_job retained active follow-up semantics");
@@ -1518,7 +1522,7 @@ export async function runManagedJobExecutionScenarios(context = {}) {
 
   const rootMode = (await stat(jobRoot)).mode & 0o777;
   if (process.platform !== "win32") assert(rootMode === 0o700, `job root mode is ${rootMode.toString(8)}, expected 700`);
-  console.log("managed jobs/resources integration test ok");
+
   } finally {
     if (previousCoordinatorRoot === undefined) delete process.env.AGENT_RESOURCE_COORDINATOR_ROOT;
     else process.env.AGENT_RESOURCE_COORDINATOR_ROOT = previousCoordinatorRoot;

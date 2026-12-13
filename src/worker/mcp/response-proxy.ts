@@ -2,6 +2,7 @@ import relayContract from "../../shared/relay-contract.json" with { type: "json"
 import { MCP_PROTOCOL_VERSION } from "../../shared/mcp-protocol.mjs";
 import { randomToken } from "../oauth/state.ts";
 import { NATIVE_MCP_PATH } from "../core/http.ts";
+import { SSE_QUEUE, SSE_WINDOW_BYTES, windowChunk } from "./sse-frames.ts";
 import { acceptsEventStream } from "./http-contract.ts";
 
 const HEARTBEAT_MS = Number(relayContract.streamHeartbeatMs);
@@ -48,13 +49,16 @@ export async function proxyMcpResponseStream(input: {
   const reader = upstream.body.getReader();
   let closed = false;
   let canEmitHeartbeat = true;
+  let tail = 0;
+  let pending: Uint8Array | undefined;
   let heartbeat: ReturnType<typeof setInterval> | undefined;
   let publicTarget: ReadableStreamDefaultController<Uint8Array> | undefined;
   let cancellation: Promise<void> | undefined;
   const finish = () => {
     if (closed) return false;
     closed = true;
-    if (heartbeat) clearInterval(heartbeat);
+    if (heartbeat !== undefined) clearInterval(heartbeat);
+    pending = undefined;
     input.request.signal.removeEventListener("abort", abort);
     return true;
   };
@@ -65,8 +69,7 @@ export async function proxyMcpResponseStream(input: {
   const cancel = (reason: unknown, closeResponse = true): boolean => {
     if (!finish()) return false;
     upstreamController.abort(reason);
-    cancellation = Promise.allSettled([reader.cancel(reason), cancelMcpResponseStream(input.bridge, input.request, streamId)])
-      .then(() => undefined)
+    cancellation = cancelMcpResponseStream(input.bridge, input.request, streamId, reader.cancel(reason))
       .finally(() => {
         releaseReaderQuietly(reader);
         if (closeResponse) closePublic();
@@ -87,24 +90,43 @@ export async function proxyMcpResponseStream(input: {
         return;
       }
       heartbeat = setInterval(() => {
-        if (closed || !canEmitHeartbeat) return;
+        if (closed || !canEmitHeartbeat || pending || target.desiredSize !== SSE_WINDOW_BYTES) return;
         try { target.enqueue(HEARTBEAT); }
         catch { cancel("public response stream closed"); }
       }, HEARTBEAT_MS);
-      void pumpUpstream(
-        reader,
-        target,
-        finish,
-        (reason) => cancel(reason, false),
-        (chunk) => {
-          if (chunk.byteLength > 0) {
-            canEmitHeartbeat = chunkEndsWithSseFrameBoundary(chunk);
+      // Do not continue ticking behind a full public queue after upstream EOF.
+      const stopHeartbeat = () => { if (heartbeat !== undefined) clearInterval(heartbeat); };
+      void reader.closed.then(stopHeartbeat, stopHeartbeat);
+    },
+    async pull(target) {
+      if (closed) return;
+      try {
+        if (!pending) {
+          const chunk = await reader.read();
+          if (closed) return;
+          if (chunk.done) {
+            releaseReaderQuietly(reader);
+            if (finish()) target.close();
+            return;
           }
-        },
-      );
+          if (!(chunk.value instanceof Uint8Array)) throw new Error("Expected an SSE byte stream");
+          pending = chunk.value;
+        }
+        const available = target.desiredSize ?? 0;
+        if (available <= 0) return;
+        const next = windowChunk(pending, available);
+        pending = pending.byteLength > available ? pending.subarray(available) : undefined;
+        if (!next.byteLength) return;
+        // Include the preceding chunk's suffix for split LF or CRLF delimiters.
+        for (let i = Math.max(0, next.length - 4); i < next.length; i++) tail = (tail << 8) | next[i]!;
+        canEmitHeartbeat = (tail & 0xffff) === 0x0a0a || tail === 0x0d0a0d0a;
+        target.enqueue(next);
+      } catch (error) {
+        if (cancel(error, false)) target.error(error);
+      }
     },
     cancel(reason) { cancel(reason); return cancellation; },
-  });
+  }, SSE_QUEUE);
   return new Response(body, {
     status: upstream.status,
     statusText: upstream.statusText,
@@ -112,56 +134,24 @@ export async function proxyMcpResponseStream(input: {
   });
 }
 
-function chunkEndsWithSseFrameBoundary(chunk: Uint8Array): boolean {
-  const len = chunk.byteLength;
-  if (len >= 2 && chunk[len - 2] === 0x0a && chunk[len - 1] === 0x0a) return true;
-  if (
-    len >= 4
-    && chunk[len - 4] === 0x0d
-    && chunk[len - 3] === 0x0a
-    && chunk[len - 2] === 0x0d
-    && chunk[len - 1] === 0x0a
-  ) return true;
-  return false;
-}
-
-async function pumpUpstream(
-  reader: ReadableStreamDefaultReader<Uint8Array>,
-  target: ReadableStreamDefaultController<Uint8Array>,
-  finish: () => boolean,
-  cancel: (reason: unknown) => boolean,
-  onChunk?: (chunk: Uint8Array) => void,
-): Promise<void> {
-  try {
-    for (;;) {
-      const chunk = await reader.read();
-      if (chunk.done) {
-        if (finish()) target.close();
-        return;
-      }
-      onChunk?.(chunk.value);
-      target.enqueue(chunk.value);
-    }
-  } catch (error) {
-    if (!cancel(error)) return;
-    try { target.error(error); } catch { /* The public response already closed. */ }
-  } finally {
-    releaseReaderQuietly(reader);
-  }
-}
-
 function releaseReaderQuietly(reader: ReadableStreamDefaultReader<Uint8Array>): void {
   try { reader.releaseLock(); } catch { /* The reader may already be released by cancellation cleanup. */ }
 }
 const CANCEL_CONTROL_TIMEOUT_MS = Number(relayContract.streamCancelTimeoutMs);
 
-export async function cancelMcpResponseStream(bridge: BridgeFetcher, request: Request, streamId: string): Promise<void> {
+export async function cancelMcpResponseStream(
+  bridge: BridgeFetcher, request: Request, streamId: string, closingReader?: Promise<void>,
+): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const controller = new AbortController();
   try {
     const control = new Request(request.url, { method: "POST" });
-    const pending = Promise.resolve(bridge.fetch(withProxyHeaders(control, "cancel", streamId, controller.signal)))
-      .then(() => undefined, () => undefined);
+    // Reader cleanup and private delivery share one deadline. A stalled
+    // upstream cancel must not pin the public response or its waitUntil.
+    const pending = Promise.allSettled([
+      closingReader,
+      Promise.resolve().then(() => bridge.fetch(withProxyHeaders(control, "cancel", streamId, controller.signal))),
+    ]);
     const deadline = new Promise<void>((resolve) => {
       timer = setTimeout(() => {
         controller.abort("private stream cancellation settlement timed out");

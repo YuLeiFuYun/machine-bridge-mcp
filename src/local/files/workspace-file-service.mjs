@@ -3,17 +3,17 @@ import { createHash } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import { lstat, open, stat } from "node:fs/promises";
 import path, { basename, resolve } from "node:path";
-import { directoryEntriesWithMetadata, openDirectoryIfExists, pathEntryIfExists } from "../core/filesystem-identity.mjs";
+import { directoryEntriesWithMetadata, filesystemIdentity, sameFilesystemIdentity, openDirectoryIfExists, pathEntryIfExists } from "../core/filesystem-identity.mjs";
 import { BridgeError } from "../core/errors.mjs";
 import { formatNumberedSlice, hostedFileReadLimits, hostedFileReadResult } from "../core/operation-risk.mjs";
-import { applyUpdateHunks, parsePatchEnvelope } from "../core/patch.mjs";
+import { applyUpdateHunks, MAX_PATCH_BYTES, parsePatchEnvelope, patchWorkBudget } from "../core/patch.mjs";
 import { clampInteger } from "../../shared/numbers.mjs";
 import { searchWorkspaceText } from "./workspace-search.mjs";
 import { assertNoResolvedPatchCollisions as assertResolvedPatchCollisions, atomicWriteText as commitAtomicText, commitPatchTransaction as commitPatchOperations, sha256 } from "./workspace-transaction.mjs";
 
 export { assertNoResolvedPatchCollisions, sha256 } from "./workspace-transaction.mjs";
 
-export const MAX_WRITE_BYTES = 5 * 1024 * 1024;
+export const MAX_WRITE_BYTES = MAX_PATCH_BYTES;
 
 const MAX_DIRECTORY_ENTRIES = 10_000;
 
@@ -161,7 +161,7 @@ function inspectMutationSyntax(filePath, content, verify) {
 }
 
 export class WorkspaceFileService {
-  constructor({ workspace, policy, policyGate, policyForContext = null, resolveExistingPath, resolveWritePath, displayPath, throwIfCancelled, withMutationPaths, isProtectedPath = null, fileTransactionOptions = null }) {
+  constructor({ workspace, policy, policyGate, policyForContext = null, resolveExistingPath, resolveWritePath, displayPath, throwIfCancelled, withMutationPaths, isProtectedPath = null, fileTransactionOptions = null, patchLimits = {} }) {
     this.workspace = workspace;
     this.policy = policy;
     this.policyGate = policyGate;
@@ -172,6 +172,7 @@ export class WorkspaceFileService {
     this.throwIfCancelled = throwIfCancelled;
     this.withMutationPaths = withMutationPaths;
     this.isProtectedPath = typeof isProtectedPath === "function" ? isProtectedPath : () => false;
+    this.patchLimits = patchLimits;
     this.fileTransactionOptions = fileTransactionOptions && typeof fileTransactionOptions === "object" ? fileTransactionOptions : {};
   }
 
@@ -279,7 +280,7 @@ export class WorkspaceFileService {
     const automaticWindow = args.end_line === undefined;
     let selectedEnd = Math.min(endLine, totalLines);
     const withLineNumbers = args.with_line_numbers === true;
-    const base = { path: this.displayPath(full, context), size: info.size, sha256: sha256(content) };
+    const base = { path: this.displayPath(full, context), size: Number(info.size), sha256: sha256(content) };
     const hostedResult = hostedFileReadResult({
       context, base, content, lineStarts, startLine, selectedEnd, totalLines, maxContentBytes: maxBytes,
       automatic: automaticWindow, withLineNumbers,
@@ -331,7 +332,7 @@ export class WorkspaceFileService {
         content: [{ type: "image", data: buffer.toString("base64"), mimeType }],
         structuredContent: {
           path: this.displayPath(full, context),
-          size: info.size,
+          size: Number(info.size),
           sha256: createHash("sha256").update(buffer).digest("hex"),
           mime_type: mimeType,
         },
@@ -349,20 +350,20 @@ export class WorkspaceFileService {
     const full = await this.resolveWritePath(args.path, context);
     return this.withMutationPaths([full], async () => {
       this.throwIfCancelled(context);
-      const existing = await pathEntryIfExists(full);
+      const existing = await pathEntryIfExists(full, (name) => lstat(name, { bigint: true }));
       if (existing?.isSymbolicLink()) throw new BridgeError("conflict", "refusing to overwrite a symbolic link", { details: { reason: "symbolic_link" } });
       if (args.create_only && existing) throw new BridgeError("conflict", "file exists and create_only=true", { details: { reason: "already_exists" } });
       if (existing && !existing.isFile()) throw new BridgeError("conflict", "path is not a regular file", { details: { reason: "unsupported_target_type" } });
       if (args.expected_sha256) {
         if (!existing) throw new BridgeError("conflict", "expected_sha256 requires an existing file", { details: { reason: "precondition_target_missing" } });
-        const current = await readUtf8File(full);
+        const current = await readUtf8File(full, null, existing);
         if (sha256(current) !== String(args.expected_sha256).toLowerCase()) throw new BridgeError("conflict", "expected_sha256 mismatch", { details: { reason: "hash_mismatch" } });
       }
       this.throwIfCancelled(context);
       const syntax = inspectMutationSyntax(full, content, args.verify_syntax);
-      const commit = await commitAtomicText(full, content, existing, {
+      const commit = await commitAtomicText(full, content, existing && { mode: Number(existing.mode) }, {
         ...this.fileTransactionOptions,
-        readText: readUtf8File,
+        readText: (name) => readUtf8File(name, null, existing),
         createOnly: args.create_only === true,
         expectedHash: args.expected_sha256 ? String(args.expected_sha256).toLowerCase() : undefined,
       });
@@ -387,9 +388,9 @@ export class WorkspaceFileService {
     const full = await this.resolveExistingPath(args.path, context);
     return this.withMutationPaths([full], async () => {
       this.throwIfCancelled(context);
-      const info = await lstat(full);
+      const info = await lstat(full, { bigint: true });
       if (!info.isFile() || info.isSymbolicLink()) throw new BridgeError("conflict", "path is not a regular non-symbolic-link file", { details: { reason: "unsupported_target_type" } });
-      const current = await readUtf8File(full);
+      const current = await readUtf8File(full, null, info);
       if (args.expected_sha256 && sha256(current) !== String(args.expected_sha256).toLowerCase()) throw new BridgeError("conflict", "expected_sha256 mismatch", { details: { reason: "hash_mismatch" } });
       let occurrences = countOccurrences(current, oldText);
       let searchTarget = oldText;
@@ -446,10 +447,10 @@ export class WorkspaceFileService {
       assertEditedSize(bytes);
       this.throwIfCancelled(context);
       const syntax = inspectMutationSyntax(full, updated, args.verify_syntax);
-      const commit = await commitAtomicText(full, updated, info, {
+      const commit = await commitAtomicText(full, updated, { mode: Number(info.mode) }, {
         ...this.fileTransactionOptions,
         expectedHash: sha256(current),
-        readText: readUtf8File,
+        readText: (name) => readUtf8File(name, null, info),
       });
       const warnings = commit.warnings.slice();
       if (syntax.status === "warning") warnings.push(syntax.message);
@@ -472,8 +473,8 @@ export class WorkspaceFileService {
     this.policyGate.assert("apply_patch");
     const patchText = String(args.patch ?? "");
     if (!patchText) throw new BridgeError("invalid_request", "patch is required", { details: { reason: "missing_patch" } });
-    if (Buffer.byteLength(patchText) > MAX_WRITE_BYTES) throw new BridgeError("limit_exceeded", "patch exceeds maximum size", { details: { reason: "patch_limit", maximum_bytes: MAX_WRITE_BYTES } });
-    const parsed = parsePatchEnvelope(patchText);
+    const budget = patchWorkBudget(this.patchLimits, () => this.throwIfCancelled(context));
+    const parsed = parsePatchEnvelope(patchText, budget);
     const resolved = [];
     for (const operation of parsed) {
       this.throwIfCancelled(context);
@@ -492,6 +493,7 @@ export class WorkspaceFileService {
     return this.withMutationPaths(mutationPaths, async () => {
       this.throwIfCancelled(context);
       const prepared = [];
+      const sources = new Map();
       for (const item of resolved) {
         const { operation, source, target } = item;
         this.throwIfCancelled(context);
@@ -502,21 +504,25 @@ export class WorkspaceFileService {
           prepared.push({ kind: "add", source: null, target, content: operation.content, mode: 0o600, syntax });
           continue;
         }
-        const sourceInfo = await lstat(source);
+        const sourceInfo = await lstat(source, { bigint: true });
         if (!sourceInfo.isFile() || sourceInfo.isSymbolicLink()) throw new BridgeError("conflict", "patch source is not a regular file", { details: { reason: "unsupported_source_type" } });
-        const original = await readUtf8File(source);
+        const original = await readUtf8File(source, budget, sourceInfo);
+        sources.set(source, sourceInfo);
         if (item.kind === "delete") {
-          prepared.push({ kind: "delete", source, target: null, originalHash: sha256(original), mode: sourceInfo.mode & 0o777 });
+          prepared.push({ kind: "delete", source, target: null, originalHash: sha256(original), mode: Number(sourceInfo.mode) & 0o777 });
           continue;
         }
-        const content = applyUpdateHunks(original, operation.hunks, MAX_WRITE_BYTES);
+        const content = applyUpdateHunks(original, operation.hunks, MAX_WRITE_BYTES, budget);
         assertTextSize(content);
         const syntax = inspectMutationSyntax(target || source, content, args.verify_syntax);
         if (target !== source && await pathEntryIfExists(target)) throw new BridgeError("conflict", "move target already exists", { details: { reason: "already_exists", operation: "move" } });
-        prepared.push({ kind: item.kind, source, target, content, originalHash: sha256(original), mode: sourceInfo.mode & 0o777, syntax });
+        prepared.push({ kind: item.kind, source, target, content, originalHash: sha256(original), mode: Number(sourceInfo.mode) & 0o777, syntax });
       }
       this.throwIfCancelled(context);
-      const transaction = await commitPatchOperations(prepared, { ...this.fileTransactionOptions, readText: readUtf8File });
+      const transaction = await commitPatchOperations(prepared, {
+        ...this.fileTransactionOptions, checkCancelled: budget.check,
+        readText: (name) => readUtf8File(name, budget, sources.get(name), false),
+      });
       const warnings = transaction.warnings.slice();
       const syntaxChecks = [];
       for (const item of prepared) {
@@ -584,22 +590,28 @@ export class WorkspaceFileService {
   }
 }
 
-export async function readBoundedFile(filePath, maxBytes, label, { allowMultipleLinks = false } = {}) {
+export async function readBoundedFile(filePath, maxBytes, label, { allowMultipleLinks = false, budget = null, expected = null, preparing = false } = {}) {
   const flags = Number(fsConstants.O_RDONLY) | Number(fsConstants.O_NOFOLLOW || 0) | Number(fsConstants.O_NONBLOCK || 0);
   const handle = await open(filePath, flags);
   try {
-    const info = await handle.stat();
+    const info = await handle.stat({ bigint: true });
     if (!info.isFile()) throw new BridgeError("invalid_request", `${label} is not a regular file`, { details: { reason: "unsupported_path_type" } });
     if (!allowMultipleLinks && Number(info.nlink) > 1) throw new BridgeError("permission_denied", `refusing to read ${label} with multiple hard links`, { details: { reason: "multiple_hard_links" } });
-    if (info.size > maxBytes) throw new BridgeError("limit_exceeded", `${label} exceeds maximum size (${info.size} > ${maxBytes})`, { details: { reason: "read_limit", size: info.size, maximum_bytes: maxBytes } });
-    const buffer = Buffer.alloc(info.size);
+    const size = Number(info.size);
+    if (size > maxBytes) throw new BridgeError("limit_exceeded", `${label} exceeds maximum size (${size} > ${maxBytes})`, { details: { reason: "read_limit", size, maximum_bytes: maxBytes } });
+    if (expected) assertStableRead(expected, info);
+    budget?.check();
+    budget?.charge("readBytes", size);
+    if (preparing) budget?.reserveValidationReads();
+    const buffer = Buffer.alloc(size);
     let offset = 0;
     while (offset < buffer.length) {
       const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, offset);
       if (bytesRead === 0) break;
       offset += bytesRead;
     }
-    return { buffer: buffer.subarray(0, offset), info };
+    assertStableRead(info, await handle.stat({ bigint: true }), BigInt(offset));
+    return { buffer, info };
   } finally {
     await handle.close();
   }
@@ -611,8 +623,15 @@ function decodeUtf8(buffer) {
   }
 }
 
-async function readUtf8File(filePath) {
-  const { buffer } = await readBoundedFile(filePath, MAX_WRITE_BYTES, "text file");
+function assertStableRead(before, after, length = before.size) {
+  if (length !== before.size || before.size !== after.size || before.mtimeNs !== after.mtimeNs
+      || !sameFilesystemIdentity(filesystemIdentity(before), filesystemIdentity(after))) {
+    throw new BridgeError("conflict", "file changed during read", { details: { reason: "read_generation_changed" } });
+  }
+}
+
+async function readUtf8File(filePath, budget = null, expected = null, preparing = true) {
+  const { buffer } = await readBoundedFile(filePath, MAX_WRITE_BYTES, "text file", { budget, expected, preparing });
   return decodeUtf8(buffer);
 }
 

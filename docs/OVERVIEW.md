@@ -110,7 +110,7 @@ The repository uses several complementary layers:
 - architecture/import/line-budget checks;
 - privacy, package, release-impact, interactive-candidate-acceptance, CodeQL, dependency, and Scorecard gates.
 
-`npm run check:quick` is the small developer feedback loop. `npm run check:fast` is the release gate, and `npm run check` runs the complete release-relevant suite.
+`npm run check:quick` is the shortest developer loop and `npm run check:fast` is a preflight. Only `npm run check` (alias `check:full`) on the frozen tree produces the matching verification receipt for candidate preparation. That receipt does not establish release acceptance.
 
 ## Canonical contract ownership
 

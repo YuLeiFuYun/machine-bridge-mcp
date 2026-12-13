@@ -1,3 +1,7 @@
+import { createHash } from "node:crypto";
+import { verifyPortableAcceptance } from "../.github/scripts/verify-release-acceptance.mjs";
+import { packProject, verifyAcceptanceRecord, verifyTarball } from "./release-acceptance.mjs";
+import { PUBLISHED_PACKAGE_SCRIPT_NAMES } from "../src/shared/published-package.mjs";
 import { spawnSync } from "node:child_process";
 import { lstatSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -5,7 +9,6 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { prepareHardenedNpm } from "../src/local/deploy/hardened-npm.mjs";
 import { createHardenedNpmLauncher } from "../src/local/deploy/hardened-npm.mjs";
-import { readBoundedRegularFileSync } from "../src/local/core/secure-file.mjs";
 import { nestedNpmEnvironment } from "../src/local/deploy/npm.mjs";
 import { validateNpmAudit } from "../src/local/deploy/npm.mjs";
 import { releaseDiagnostic } from "./release-diagnostic.mjs";
@@ -13,8 +16,7 @@ import { releaseDiagnostic } from "./release-diagnostic.mjs";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 const COMMAND_TIMEOUT_MS = 10 * 60 * 1000;
-const MAX_CONSUMER_TARBALL_BYTES = 64 * 1024 * 1024;
-const FORBIDDEN_CONTROL_PACKAGES = new Set(["wrangler", "miniflare"]);
+const FORBIDDEN_CONTROL_PACKAGES = new Set(["wrangler", "miniflare", "cf"]);
 
 export async function verifyCurrentConsumerPackage(options = {}) {
   const projectRoot = resolve(options.root || root);
@@ -23,14 +25,18 @@ export async function verifyCurrentConsumerPackage(options = {}) {
   let primaryError = null;
   try {
     const npmRuntime = options.npmRuntime || await securityNpmRuntime(temp, options);
-    const packed = runNpm(npmRuntime, ["pack", "--dry-run=false", "--workspaces=false", "--global=false", "--prefix", projectRoot, "--silent", "--json", "--pack-destination", temp], projectRoot, options.env);
-    const record = normalizePackRecord(parseJson(packed.stdout, "npm pack output"));
-    if (!record?.filename || !record?.version) throw new Error("npm pack did not return package identity");
-    result = await verifyConsumerTarball(join(temp, record.filename), {
-      ...options,
-      npmRuntime,
-      packageName: String(record.name || "machine-bridge-mcp"),
-      packageVersion: String(record.version),
+    let pack;
+    const metadata = packProject(projectRoot, temp, {
+      npmCli: npmRuntime.cli,
+      env: options.env,
+      onPacked(record) { pack = record; },
+    });
+    if (options.verifyAcceptance) {
+      const { acceptance } = verifyPortableAcceptance(projectRoot, [pack]);
+      verifyAcceptanceRecord(acceptance, metadata);
+    }
+    result = await verifyConsumerTarball(join(temp, metadata.filename), {
+      ...options, npmRuntime, metadata,
       tempRoot: temp,
     });
   } catch (error) {
@@ -42,9 +48,8 @@ export async function verifyCurrentConsumerPackage(options = {}) {
 }
 
 export async function verifyConsumerTarball(tarball, options = {}) {
-  const packageName = String(options.packageName || "machine-bridge-mcp");
-  const packageVersion = String(options.packageVersion || "");
-  if (!packageVersion) throw new Error("consumer package version is missing");
+  const { package_name: packageName, package_version: packageVersion } = options.metadata;
+  if (packageName !== "machine-bridge-mcp" || !packageVersion) throw new Error("consumer package identity is invalid");
   const canonicalTarball = canonicalConsumerTarballPath(tarball);
   const ownTemp = !options.tempRoot;
   const temp = options.tempRoot || mkdtempSync(join(tmpdir(), "mbm-consumer-tarball-"));
@@ -55,11 +60,8 @@ export async function verifyConsumerTarball(tarball, options = {}) {
     mkdirSync(consumer, { recursive: true });
     const consumerRoot = realpathSync(consumer);
     const fixtureTarball = join(consumerRoot, "accepted-package.tgz");
-    const tarballBytes = readBoundedRegularFileSync(
-      canonicalTarball, MAX_CONSUMER_TARBALL_BYTES, "consumer tarball",
-      { verifyPathIdentity: true, rejectMultipleLinks: true },
-    );
-    writeFileSync(fixtureTarball, tarballBytes, { mode: 0o600 });
+    const tarballBytes = verifyTarball(canonicalTarball, options.metadata);
+    writeFileSync(fixtureTarball, tarballBytes, { mode: 0o600, flag: "wx" });
     writeFileSync(join(consumerRoot, "package.json"), `${JSON.stringify({
       name: "machine-bridge-mcp-consumer-fixture",
       version: "1.0.0",
@@ -84,8 +86,10 @@ export async function verifyConsumerTarball(tarball, options = {}) {
     if (installedManifest.name !== packageName || installedManifest.version !== packageVersion) {
       throw new Error("consumer installation package identity does not match the packed tarball");
     }
-    if (Object.hasOwn(installedManifest.dependencies || {}, "wrangler")) {
-      throw new Error("published package still exposes Wrangler as a consumer production dependency");
+    validateConsumerManifest(installedManifest);
+    const lock = parseJson(readFileSync(join(consumerRoot, "package-lock.json"), "utf8"), "consumer lock");
+    if (lock.packages?.[`node_modules/${packageName}`]?.integrity !== options.metadata.integrity) {
+      throw new Error("installed consumer package does not match the verified tarball SRI");
     }
 
     const audit = runNpm(npmRuntime, ["audit", "--workspaces=false", "--global=false", "--prefix", consumerRoot, "--omit=dev", "--audit-level=low", "--json"], consumerRoot, options.env, true);
@@ -97,6 +101,8 @@ export async function verifyConsumerTarball(tarball, options = {}) {
     const sbomSummary = validateConsumerSbom(sbom, { packageName, packageVersion });
     result = Object.freeze({
       package: `${packageName}@${packageVersion}`,
+      tarball_sha256: createHash("sha256").update(tarballBytes).digest("hex"),
+      integrity: options.metadata.integrity,
       audit: auditSummary,
       dependencies: treeSummary.dependencies,
       sbom_components: sbomSummary.components,
@@ -111,6 +117,19 @@ export async function verifyConsumerTarball(tarball, options = {}) {
     if (cleanupError) throw cleanupError;
   }
   return result;
+}
+
+export function validateConsumerManifest(manifest) {
+  const scripts = manifest.scripts || {};
+  if (Object.keys(scripts).length !== PUBLISHED_PACKAGE_SCRIPT_NAMES.length
+      || PUBLISHED_PACKAGE_SCRIPT_NAMES.some((name) => !Object.hasOwn(scripts, name) || !nonEmptyString(scripts[name]))) {
+    throw new Error("installed consumer manifest has unexpected scripts");
+  }
+  for (const field of ["dependencies", "optionalDependencies", "peerDependencies"]) {
+    for (const name of FORBIDDEN_CONTROL_PACKAGES) {
+      if (Object.hasOwn(manifest[field] || {}, name)) throw new Error(`installed consumer manifest declares private control-plane package ${name}`);
+    }
+  }
 }
 
 export function canonicalConsumerTarballPath(value) {
@@ -289,12 +308,6 @@ function parseJson(value, label) {
   try { return JSON.parse(String(value)); } catch { throw new Error(`${label} is not valid JSON`); }
 }
 
-function normalizePackRecord(value) {
-  if (Array.isArray(value)) return value[0] || null;
-  if (!value || typeof value !== "object") return null;
-  return Object.values(value).find((item) => item && typeof item === "object") || null;
-}
-
 function bounded(value) {
   return releaseDiagnostic(value, 1200);
 }
@@ -315,8 +328,10 @@ function throwIfCleanupFailed(primaryError, cleanupError, message) {
 }
 
 async function main() {
-  const summary = await verifyCurrentConsumerPackage();
-  process.stdout.write(`consumer package security verified (${summary.package}; ${summary.dependencies} dependencies; ${summary.sbom_components} SBOM components)\n`);
+  const args = process.argv.slice(2);
+  if (args.length > 1 || (args.length && args[0] !== "--verify-acceptance")) throw new Error("invalid consumer verification arguments");
+  const summary = await verifyCurrentConsumerPackage({ verifyAcceptance: args.length === 1 });
+  process.stdout.write(`consumer package security verified: ${JSON.stringify(summary)}\n`);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] || "").href) await main();

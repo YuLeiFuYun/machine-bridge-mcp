@@ -16,7 +16,7 @@ export function isJsonRpcRequest(value: unknown): value is JsonRpcRequest {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const candidate = value as Record<string, unknown>;
   if (candidate.jsonrpc !== JSONRPC_VERSION || typeof candidate.method !== "string" || !candidate.method.trim() || candidate.method.length > 256) return false;
-  if ("id" in candidate && !isJsonRpcId(candidate.id)) return false;
+  if ("id" in candidate && !isMcpRequestId(candidate.id)) return false;
   return true;
 }
 
@@ -74,6 +74,10 @@ export function requiredString(value: Record<string, unknown>, key: string): str
   return field.trim();
 }
 
+export function isMcpRequestId(value: unknown): value is string | number {
+  return typeof value === "string" || Number.isSafeInteger(value);
+}
+
 function isJsonRpcId(value: unknown): value is JsonRpcId {
-  return value === null || typeof value === "string" || (typeof value === "number" && Number.isFinite(value));
+  return value === null || isMcpRequestId(value);
 }

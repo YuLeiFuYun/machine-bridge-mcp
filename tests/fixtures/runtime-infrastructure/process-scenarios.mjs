@@ -10,7 +10,7 @@ import { childExitedBeforeTimeout, createChildProcessSettlement } from "../../..
 import { processState } from "../../../src/local/process/identity.mjs";
 import { captureProcessTreeOwnership, processTreeOwnershipStillCurrent, refreshProcessTreeOwnership, terminateProcessTree, terminateProcessTreeAndWait, terminateProcessTreeWithEscalation } from "../../../src/local/process/tree-facade.mjs";
 import { executionGuardrailsSnapshot } from "../../../src/local/process/execution-limits.mjs";
-import { BoundedOutput } from "../../../src/local/files/workspace-transaction.mjs";
+import { BoundedOutput } from "../../../src/local/process/bounded-output.mjs";
 import { ProcessExecutionService } from "../../../src/local/process/execution.mjs";
 import { runExecutable, workspaceShellCommand } from "../../../src/local/process/shell-exec.mjs";
 import { resolveTrustedGitExecutable } from "../../../src/local/core/trusted-executable.mjs";

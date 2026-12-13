@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
   canonicalConsumerTarballPath,
   validateConsumerAudit,
+  validateConsumerManifest,
   validateConsumerSbom,
   validateConsumerTree,
 } from "../scripts/consumer-package-security.mjs";
@@ -228,3 +229,17 @@ for (const version of ["invalid", "0.35", "0.35.5-beta.1"]) {
 }
 
 console.log("consumer package security validation test ok");
+
+const published = { scripts: { test: "node test.js", start: "node start.js", doctor: "node doctor.js" } };
+validateConsumerManifest(published);
+assert.throws(() => validateConsumerManifest({ scripts: { ...published.scripts, prepack: "node nope.js" } }), /unexpected scripts/);
+for (const tool of ["cf", "wrangler", "miniflare"]) {
+  for (const field of ["dependencies", "optionalDependencies", "peerDependencies"]) {
+    assert.throws(() => validateConsumerManifest({ ...published, [field]: { [tool]: "1.0.0" } }), /private control-plane/);
+  }
+  const dependencies = { [packageName]: { version: packageVersion, dependencies: { [tool]: { version: "1.0.0" } } } };
+  assert.throws(() => validateConsumerTree({ dependencies }, { packageName, packageVersion }), /private control-plane/);
+  const doc = structuredClone(sbom);
+  doc.components[1].name = tool;
+  assert.throws(() => validateConsumerSbom(doc, { packageName, packageVersion }), /private control-plane/);
+}

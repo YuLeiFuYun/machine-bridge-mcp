@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-// Source checkouts run the full fast verification plan. The published package
+// Source checkouts run the fast preflight. The published package
 // intentionally does not ship tests/ or the verification runner, so it runs a
 // self-contained runtime smoke instead of failing with MODULE_NOT_FOUND.
 //
@@ -111,10 +111,11 @@ async function main() {
     }
 
     child.stdin.end();
-    const closed = await Promise.race([
-      childClosed,
-      new Promise((resolve) => { setTimeout(() => resolve({ code: "timeout" }), 10_000); }),
-    ]);
+    let shutdownTimer;
+    const deadline = new Promise((resolve) => {
+      shutdownTimer = setTimeout(() => resolve({ code: "timeout" }), 10_000);
+    });
+    const closed = await Promise.race([childClosed, deadline]).finally(() => clearTimeout(shutdownTimer));
     if (closed.code !== 0) {
       throw new Error(`installed package stdio server exited with ${JSON.stringify(closed)}${stderr ? `; stderr: ${stderr.trim()}` : ""}`);
     }

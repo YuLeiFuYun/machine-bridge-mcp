@@ -6,7 +6,7 @@ import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { classifyOperationalError } from "../core/log.mjs";
 import { readBoundedFile } from "../files/workspace-file-service.mjs";
-import { systemNetworkRouteCheck } from "../transport/stdio-task-projection.mjs";
+import { systemNetworkRouteCheck } from "../transport/system-network-route.mjs";
 import { resourceAdmissionDiagnostic } from "../process/resource-admission-policy.mjs";
 import { correlateEventLoopStallWithSystemSleep, correlateRelayOutageWithSystemSleep, systemSleepDiagnostic } from "../core/idle-sleep-assertions.mjs";
 import { resolveRuntimeNodeExecutable, runtimeNodeExecutableCheck, runtimeNodeProcessCheck } from "../core/runtime-node.mjs";

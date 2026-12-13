@@ -2,14 +2,15 @@
 # intentionally does not expose. Every entry is check-scoped so any unrelated
 # protocol regression still fails the run.
 server:
-  # These checks require conformance-only diagnostic tools. Production builds
-  # do not advertise test_missing_capability, test_streaming_elicitation, or
-  # test_logging_tool.
+  # Scope: only probes which depend on absent conformance-only tools. The MCP
+  # maintainer must review these entries at every conformance revision or by
+  # 2027-03-01, whichever is earlier. Remove a check as soon as its scenario
+  # can use an advertised operation or skip an unavailable diagnostic tool.
+  # test_missing_capability: production tasks/get and task filters cover both
+  # error details and HTTP 400 in worker-tasks-test and mcp-controller-test.
   - server-stateless:sep-2575-server-rejects-undeclared-capability
   - server-stateless:sep-2575-missing-capability-http-400
+  # Requires test_streaming_elicitation, not exposed in production.
   - server-stateless:sep-2575-http-server-no-independent-requests-on-stream
+  # Requires test_logging_tool, not exposed in production.
   - server-stateless:sep-2575-server-no-log-without-loglevel
-
-  # Prompts are not implemented or declared. The alpha caching scenario
-  # probes this feature unconditionally rather than skipping absent capabilities.
-  - caching:sep-2549-prompts-list-caching-hints

@@ -1,3 +1,4 @@
+import { eventStreamResponse, SSE_QUEUE, SseFrames } from "./sse-frames.ts";
 import type { ProgressNotification } from "../../shared/mcp-protocol.mjs";
 import type { AuthorizedToken } from "../oauth/authority.ts";
 import { rpcError, asObject, type JsonRpcRequest } from "./jsonrpc.ts";
@@ -9,33 +10,40 @@ import { isMcpTaskAugmentedTool, supportsMcpTasks, taskClientCapabilities } from
 export function jsonRpcResponseStream(
   result: Promise<Record<string, unknown>>,
   options: {
+    signal?: AbortSignal;
     onCancel: () => void;
     onError: (error: unknown) => Record<string, unknown>;
     onProgress?: (emit: (event: ProgressNotification) => void) => void;
   },
 ): Response {
-  const encoder = new TextEncoder();
   let writable = true;
+  let frames: SseFrames;
+  const abort = () => {
+    writable = false;
+    frames.stop(true);
+  };
+  const detach = () => options.signal?.removeEventListener("abort", abort);
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
-      controller.enqueue(encoder.encode(": connected\n\n"));
+      frames = new SseFrames(controller);
+      if (options.signal?.aborted) abort();
+      else {
+        options.signal?.addEventListener("abort", abort, { once: true });
+        controller.enqueue(new TextEncoder().encode(": connected\n\n"));
+      }
       const finish = (message: () => Record<string, unknown>) => {
         if (!writable) return;
         writable = false;
-        try {
-          controller.enqueue(encoder.encode(sseMessage(message())));
-          controller.close();
-        } catch {
-          try { controller.error(new Error("JSON-RPC response stream failed")); }
-          catch { /* Client already closed the response stream. */ }
-        }
+        detach();
+        try { frames.finish(message()); }
+        catch { controller.error(new Error("JSON-RPC response stream failed")); }
       };
-      if (options.onProgress) {
+      if (options.onProgress && writable) {
         try {
           options.onProgress((event) => {
             if (!writable) return;
-            try { controller.enqueue(encoder.encode(sseMessage(event))); }
-            catch { /* Client already closed the response stream. */ }
+            try { frames.progress(event); }
+            catch { /* A malformed progress message must not terminate the tool response. */ }
           });
         } catch { /* Progress subscription ignored. */ }
       }
@@ -44,30 +52,21 @@ export function jsonRpcResponseStream(
         (error) => finish(() => options.onError(error)),
       );
     },
+    pull(controller) {
+      try { frames.drain(); }
+      catch { controller.error(new Error("JSON-RPC response stream failed")); }
+    },
     cancel() {
+      detach();
+      frames.stop(false);
       if (!writable) return;
       writable = false;
       options.onCancel();
     },
-  });
+  }, SSE_QUEUE);
   return eventStreamResponse(body);
 }
 
-function eventStreamResponse(body: ReadableStream<Uint8Array>): Response {
-  return new Response(body, {
-    status: 200,
-    headers: {
-      "content-type": "text/event-stream; charset=utf-8",
-      "cache-control": "no-store, no-transform",
-      "x-accel-buffering": "no",
-      "x-content-type-options": "nosniff",
-    },
-  });
-}
-
-function sseMessage(message: unknown): string {
-  return `event: message\ndata: ${JSON.stringify(message)}\n\n`;
-}
 export function createStreamedToolResponse(input: Readonly<{
   request: Request;
   body: JsonRpcRequest;
@@ -92,9 +91,12 @@ export function createStreamedToolResponse(input: Readonly<{
       const stopProgress = !taskCapable && progressToken !== undefined && onProgress
         ? createProgressReporter({ progressToken, label: toolName, emit: (params) => onProgress(progressNotification(params)) })
         : () => {};
+      if (signal.aborted) stopProgress();
+      else signal.addEventListener("abort", stopProgress, { once: true });
       try {
         return (await input.dispatch(signal, input.requestKey, input.progressToken)).message;
       } finally {
+        signal.removeEventListener("abort", stopProgress);
         stopProgress();
       }
     },
@@ -117,6 +119,7 @@ export function streamedMcpToolResponse(input: Readonly<{
     .then(() => input.dispatch(cancellation.signal, (msg) => progressEmitter?.(msg)))
     .finally(cancellation.release);
   return jsonRpcResponseStream(result, {
+    signal: cancellation.signal,
     onCancel: () => cancellation.cancel("client response stream closed"),
     onError: input.onError,
     onProgress: (emit) => { progressEmitter = emit; },

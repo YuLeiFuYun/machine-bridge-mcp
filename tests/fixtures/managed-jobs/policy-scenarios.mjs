@@ -790,7 +790,7 @@ async function testRecoveryClaimFailurePreservesRetryState() {
   const jobId = `job_${"H".repeat(24)}`;
   const dir = join(root, jobId);
   await mkdir(dir, { recursive: true, mode: 0o700 });
-  const plan = { name: "recovery claim handshake failure", steps: [], finally_steps: [], resources: {}, temporary_files: [], full_env: false };
+  const plan = { version: 1, name: "recovery claim handshake failure", steps: [], finally_steps: [], resources: {}, temporary_files: [], full_env: false };
   const now = new Date().toISOString();
   const status = {
     job_id: jobId, name: plan.name, status: "interrupted", approval: "mcp",
@@ -1967,9 +1967,14 @@ async function testUnreadableDependencyProtectionFailsClosed() {
   await testManagedJobReadWaitPacing();
   await testRunnerClaimBoundary();
   await testRecoveryClaimFailurePreservesRetryState();
-  await testManagedJobAccountRecoveryCapacity();
-  await testManagedJobCapacityBoundary();
-  await testManagedJobDependencies();
+  for (const [phase, run] of [
+    ["account_capacity", testManagedJobAccountRecoveryCapacity], ["retention_capacity", testManagedJobCapacityBoundary],
+    ["dependencies", testManagedJobDependencies],
+  ]) {
+    const started = performance.now();
+    try { await run(); }
+    finally { console.log("managed jobs " + phase + " duration_ms=" + Math.round(performance.now() - started)); }
+  }
   await testDependencyResultFirstProjection();
   await testManagedJobActiveChildSafety();
   testDependencyPlanBackwardCompatibility();

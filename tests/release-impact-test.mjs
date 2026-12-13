@@ -16,7 +16,7 @@ test("release impact check gates npm-relevant changes while allowing repo-only e
     cpSync(join(root, "scripts", "release-impact-check.mjs"), join(temp, "scripts", "release-impact-check.mjs"));
     cpSync(join(root, "scripts", "release-channel.mjs"), join(temp, "scripts", "release-channel.mjs"));
     cpSync(join(root, "scripts", "release-diagnostic.mjs"), join(temp, "scripts", "release-diagnostic.mjs"));
-    for (const name of ["trusted-executable.mjs", "errors.mjs"]) {
+    for (const name of ["trusted-executable.mjs", "errors.mjs", "log-home-paths.mjs"]) {
       cpSync(join(root, "src", "local", "core", name), join(temp, "src", "local", "core", name));
     }
     for (const name of ["log-redaction.mjs", "sensitive-value-patterns.mjs", "error-guidance.mjs", "numbers.mjs"]) {
