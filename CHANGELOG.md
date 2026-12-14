@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.0.0-beta.235 - 2026-12-14
+
+- Run offline Computer Use Chromium tests serially, give sandboxed Linux startup a separate bounded deadline, and read synthetic report downloads through one bounded descriptor. Make usage-report script assertions match the case-insensitive HTML parser.
+
 ## 3.0.0-beta.234 - 2026-12-14
 
 - Keep macOS window-list ownership in the JavaScript for Automation bridge. Calculator window-state reads no longer crash on macOS 27.3, and observations and actions still require matching process and window identity. Give slower native target rechecks more time within the caller’s existing action deadline.

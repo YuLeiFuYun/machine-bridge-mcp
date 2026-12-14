@@ -83,11 +83,11 @@ test("offline report pins a data-independent script and embeds only aggregate fi
   assert.equal(payload.rows[0].model, name);
   assert.equal(payload.rows[0].prompt, undefined);
   assert.equal(payload.rows[0].raw_id, undefined);
-  const code = html.match(/<script>([\s\S]+?)<\/script>/)[1];
+  const code = html.match(/<script>([\s\S]+?)<\/script>/iu)[1];
   const hash = createHash("sha256").update(code).digest("base64");
   assert.equal(html.match(/script-src 'sha256-([^']+)'/)[1], hash);
   const alternate = formatModelUsage(dataset([cell(2, "constructor"), cell(1, "__proto__")]), { html: true });
-  assert.equal(alternate.match(/<script>([\s\S]+?)<\/script>/)[1], code);
+  assert.equal(alternate.match(/<script>([\s\S]+?)<\/script>/iu)[1], code);
   assert.match(html, /default-src 'none'/);
 });
 

@@ -1,8 +1,8 @@
 // Test-only CDP over inherited pipes. Never attach to a running browser, open
 // a debugging port, navigate to a real server, or disable the browser sandbox.
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
-import { lstat, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { constants, existsSync } from "node:fs";
+import { mkdtemp, open, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
@@ -15,6 +15,8 @@ const allowed = new Set([
   "Emulation.setDeviceMetricsOverride", "Emulation.setEmulatedMedia",
 ]);
 const timeout = 15_000;
+const startupTimeout = 40_000;
+const maxReportBytes = 4096;
 
 function executable() {
   const paths = {
@@ -68,7 +70,7 @@ function pipe(child, onEvent) {
     if (failure) throw failure;
     const id = ++sequence;
     const request = Promise.withResolvers();
-    const timer = setTimeout(() => request.reject(new Error("isolated browser timeout: " + method)), timeout);
+    const timer = setTimeout(() => request.reject(new Error("isolated browser timeout: " + method)), method === "Browser.getVersion" ? startupTimeout : timeout);
     pending.set(id, { ...request, method });
     try {
       input.write(JSON.stringify({ id, sessionId, method, params }) + "\0");
@@ -111,10 +113,23 @@ function reportDownload(dir, command, errors) {
       if (!await pending.promise) throw new Error("offline report was not completed");
       const files = await readdir(downloadPath);
       if (files.length !== 1 || files[0] !== pending.guid) throw new Error("unexpected report files");
-      const file = join(downloadPath, pending.guid);
-      const info = await lstat(file);
-      if (!info.isFile() || !info.size || info.size > 4096) throw new Error("unexpected report size or type");
-      return await readFile(file);
+      const file = await open(join(downloadPath, pending.guid),
+        constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+      try {
+        const info = await file.stat();
+        if (!info.isFile() || !info.size || info.size > maxReportBytes) throw new Error("unexpected report size or type");
+        const buffer = Buffer.alloc(maxReportBytes + 1);
+        let size = 0;
+        while (size < buffer.length) {
+          const { bytesRead } = await file.read(buffer, size, buffer.length - size, size);
+          if (!bytesRead) break;
+          size += bytesRead;
+        }
+        if (size !== info.size) throw new Error("unexpected report size or type");
+        return buffer.subarray(0, size);
+      } finally {
+        await file.close();
+      }
     } finally {
       clearTimeout(timer);
       pending = undefined;
@@ -128,7 +143,10 @@ export async function withIsolatedChromium(run) {
   const binary = executable();
   if (!binary) return false;
   const dir = await mkdtemp(join(tmpdir(), "bridge-offline-"));
+  // Keep Chrome sandboxed; avoid the small shared-memory mount on Linux runners.
+  const platformFlags = process.platform === "linux" ? ["--disable-dev-shm-usage"] : [];
   const child = spawn(binary, [
+    ...platformFlags,
     "--headless=new", "--remote-debugging-pipe", "--user-data-dir=" + dir, "--no-first-run",
     "--no-default-browser-check", "--disable-sync", "--disable-extensions", "--disable-background-networking",
     "--disable-component-update", "--host-resolver-rules=MAP * ~NOTFOUND", "about:blank",

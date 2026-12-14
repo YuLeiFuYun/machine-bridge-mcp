@@ -73,7 +73,7 @@ test("localized analytics share one fixed script, including with incomplete dail
   };
   const data = { rows: [row], status: "partial", time_zone: "UTC", bucket: "day", issues: { ccusage_mismatch: 1 } };
   const html = lang => formatModelUsage(data, { html: true, lang });
-  const inline = lang => html(lang).match(/<script>([\s\S]+?)<\/script>/u)[1];
+  const inline = lang => html(lang).match(/<script>([\s\S]+?)<\/script>/iu)[1];
   assert.equal(inline("zh-CN"), inline("en"));
   const zh = formatModelUsage(data, { lang: "zh-CN" });
   assert.match(zh, /总 token\s+123/u);

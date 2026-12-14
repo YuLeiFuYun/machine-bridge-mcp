@@ -35,7 +35,7 @@ import { McpTaskService } from "./mcp/tasks.ts";
 import { closeWebSocketQuietly } from "./core/websocket-protocol.ts";
 import { DaemonWebSocketController } from "./daemon/websocket-controller.ts";
 
-const SERVER_VERSION = "3.0.0-beta.234";
+const SERVER_VERSION = "3.0.0-beta.235";
 
 const MCP_SERVER_INFO = mcpServerInfo(SERVER_VERSION);
 
