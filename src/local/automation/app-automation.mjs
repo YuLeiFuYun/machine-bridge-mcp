@@ -465,14 +465,44 @@ export class AppAutomationManager {
     return window;
   }
 
+  supportsComputerForm() { return this.platform === "darwin"; }
+
+  async runComputerForm(args, action, context) {
+    this.authorizeTool("computer_act");
+    const verify = action === "verify_value";
+    const payload = prepareApplicationFormField(args, action, verify);
+    const timeout = clampInt(args.timeout_seconds, 15, 1, 120);
+    try {
+      const result = await this.runJxa(payload, timeout, context, { mutating: !verify });
+      if (action === "set_value" && result?.ok === true) return { ok: true };
+      const proof = verify ? result : result?.form_evidence;
+      if (proof?.supported === true && typeof proof.matched === "boolean" && typeof proof.stable === "boolean") {
+        const matched = proof.matched && proof.stable;
+        const evidence = { supported: true, matched, stable: matched, reason: matched ? "compared" : "not_matched" };
+        if (verify) return evidence;
+        if (result?.ok === true && typeof result.checked_before === "boolean" && typeof result.checked_after === "boolean"
+            && typeof result.no_input_required === "boolean" && (!matched || result.checked_after === (action === "check"))) {
+          return { ok: true, checked_before: result.checked_before, checked_after: result.checked_after,
+            no_input_required: result.no_input_required, form_evidence: evidence };
+        }
+      }
+    } catch {
+      // Never echo helper diagnostics: AX errors may quote a field value.
+    }
+    if (verify) return { supported: false, matched: false, stable: false, reason: "target_changed" };
+    throw applicationAccessibilityOutcomeUnknown();
+  }
+
   async operateApplication(args = {}, context = {}) {
     this.authorizeTool("operate_local_application");
     assertMacAccessibility(this.platform);
     const application = requiredApplication(args.application);
     const processName = applicationProcessName(application);
     const action = normalizeAppAction(args.action);
+    if (args.computer_form === true) return this.runComputerForm(args, action, context);
     const selector = action === "activate" ? null : normalizeUiSelector(args.selector || {});
-    const expectedWindowBounds = args.expected_window_bounds === undefined ? null : requiredWindowBounds(args.expected_window_bounds);
+    const expectedWindowId = args.expected_window_id === undefined ? null : requiredPositiveInteger(args.expected_window_id, "expected_window_id");
+    const expectedWindowBounds = !expectedWindowId && args.expected_window_bounds === undefined ? null : requiredWindowBounds(args.expected_window_bounds);
     const expectedElementBounds = args.expected_element_bounds === undefined ? null : requiredWindowBounds(args.expected_element_bounds);
     const expectedProcessId = optionalExpectedProcessId(args.expected_process_id);
     const expectedProcessGeneration = optionalExpectedProcessGeneration(args.expected_process_generation);
@@ -493,13 +523,12 @@ export class AppAutomationManager {
       maxElements: MAX_UI_ELEMENTS,
       includeMenus,
       includeProcessGeneration: true,
-      expectedWindowBounds,
-      expectedElementBounds,
+      expectedWindowId, expectedWindowBounds, expectedElementBounds,
     };
     const result = await this.runJxa(payload, timeoutSeconds, context, { mutating: true });
     if (keyboardAction) {
       Object.assign(result, await this.dispatchPreparedApplicationKeyboard({
-        action, key, value, expectedProcessId, expectedProcessGeneration, result, timeoutSeconds,
+        action, key, value, expectedProcessId, expectedProcessGeneration, expectedWindowId, expectedWindowBounds, result, timeoutSeconds,
       }, context));
     }
     const { process_id: _processId, process_generation: _processGeneration, ...publicResult } = result || {};
@@ -546,26 +575,28 @@ export class AppAutomationManager {
     const resultProcessId = requiredPositiveInteger(input.result?.process_id, "application process pid");
     const resultProcessGeneration = optionalProcessGeneration(input.result?.process_generation, "application process generation");
     if (input.result?.element?.focused !== true) throw new Error("application keyboard target could not become focused before dispatch");
-    if (!input.expectedProcessGeneration && !resultProcessGeneration) {
+    if (!resultProcessGeneration) {
       throw new Error("application process generation is unavailable before keyboard dispatch");
     }
-    this.throwIfCancelled(context);
+    if ((input.expectedProcessId && resultProcessId !== input.expectedProcessId)
+        || (input.expectedProcessGeneration && resultProcessGeneration !== input.expectedProcessGeneration)) {
+      throw applicationProcessIdentityChanged("application process changed before operation");
+    }
+    const bounds = input.expectedWindowBounds;
+    const destination = {
+      pid: resultProcessId, process_generation: resultProcessGeneration, timeout_seconds: input.timeoutSeconds,
+      ...(input.expectedWindowId ? { window_id: input.expectedWindowId, window_x: bounds.x, window_y: bounds.y,
+        window_width: bounds.width, window_height: bounds.height } : {}),
+    };
     try {
+      this.throwIfCancelled(context);
       const keyboardResult = input.action === "keystroke"
-        ? await this.backgroundInputService.keystroke({
-            pid: input.expectedProcessId || resultProcessId,
-            process_generation: input.expectedProcessGeneration || resultProcessGeneration,
-            text: input.value,
-            timeout_seconds: input.timeoutSeconds,
-          }, context)
-        : await this.backgroundInputService.keyPress({
-            pid: input.expectedProcessId || resultProcessId,
-            process_generation: input.expectedProcessGeneration || resultProcessGeneration,
-            key: input.key,
-            timeout_seconds: input.timeoutSeconds,
-          }, context);
+        ? await this.backgroundInputService.keystroke({ ...destination, text: input.value }, context)
+        : await this.backgroundInputService.keyPress({ ...destination, key: input.key }, context);
       return { input_transport: keyboardResult.input_transport, focus_prepared: true };
     } catch (error) {
+      // AX focus was already handed off even if the native window guard declined the key.
+      if (input.expectedWindowId) throw applicationKeyboardOutcomeUnknown(input.action);
       if (error instanceof BridgeError && error.code === "cancelled") throw error;
       const reason = applicationOperationReason(error);
       if (reason === APPLICATION_OPERATION_REASON.PROCESS_IDENTITY_CHANGED) {
@@ -587,10 +618,12 @@ export class AppAutomationManager {
   async verifyApplicationValue(args = {}, context = {}) {
     this.authorizeTool("computer_act");
     assertMacAccessibility(this.platform);
+    if (args.computer_form === true) return this.runComputerForm(args, "verify_value", context);
     const application = requiredApplication(args.application);
     const processName = applicationProcessName(application);
     const selector = normalizeUiSelector(args.selector || {});
-    const expectedWindowBounds = args.expected_window_bounds === undefined ? null : requiredWindowBounds(args.expected_window_bounds);
+    const expectedWindowId = args.expected_window_id === undefined ? null : requiredPositiveInteger(args.expected_window_id, "expected_window_id");
+    const expectedWindowBounds = !expectedWindowId && args.expected_window_bounds === undefined ? null : requiredWindowBounds(args.expected_window_bounds);
     const expectedElementBounds = args.expected_element_bounds === undefined ? null : requiredWindowBounds(args.expected_element_bounds);
     const expectedProcessId = optionalExpectedProcessId(args.expected_process_id);
     const expectedProcessGeneration = optionalExpectedProcessGeneration(args.expected_process_generation);
@@ -617,8 +650,7 @@ export class AppAutomationManager {
       maxDepth: clampInt(args.max_depth, 8, 1, MAX_UI_DEPTH),
       maxElements: MAX_UI_ELEMENTS,
       includeMenus,
-      expectedWindowBounds,
-      expectedElementBounds,
+      expectedWindowId, expectedWindowBounds, expectedElementBounds,
     }, clampInt(args.timeout_seconds, 30, 1, 120), context);
     return {
       application,
@@ -735,6 +767,32 @@ export class AppAutomationManager {
     return parsed;
   }
 
+}
+
+function prepareApplicationFormField(args, action, verify) {
+  const selector = normalizeUiSelector(args.selector);
+  const expectedProcessId = optionalExpectedProcessId(args.expected_process_id);
+  const expectedProcessGeneration = optionalExpectedProcessGeneration(args.expected_process_generation);
+  const text = verify || action === "set_value";
+  if (!expectedProcessId || !expectedProcessGeneration || !selector.identifier?.trim() || !selector.role
+      || selector.index !== undefined || args.value_resource !== undefined || args.value_verification_handle !== undefined
+      || args.key !== undefined || args.include_menus === true || (!text && args.value !== undefined)
+      || (args.timeout_seconds !== undefined && (!Number.isSafeInteger(args.timeout_seconds) || args.timeout_seconds < 1))
+      || !(text ? ["AXTextField", "AXTextArea"].includes(selector.role)
+        : (action === "check" || action === "uncheck") && (selector.role === "AXCheckBox"
+            || (action === "check" && selector.role === "AXRadioButton")))) {
+    throw new Error("verified application form field requires a bound native control before dispatch");
+  }
+  return {
+    computerForm: true, operation: verify ? "verify_value" : "act", action, selector,
+    application: applicationProcessName(requiredApplication(args.application)),
+    expectedProcessId, expectedProcessGeneration, includeProcessGeneration: true,
+    expectedWindowId: requiredPositiveInteger(args.expected_window_id, "expected_window_id"),
+    expectedWindowBounds: requiredWindowBounds(args.expected_window_bounds),
+    expectedElementBounds: requiredWindowBounds(args.expected_element_bounds),
+    value: text ? applicationText(args.value, "application form value") : null,
+    maxDepth: clampInt(args.max_depth, 8, 1, MAX_UI_DEPTH), maxElements: MAX_UI_ELEMENTS,
+  };
 }
 
 export { powershellSingleQuotedLiteral } from "./app-support.mjs";

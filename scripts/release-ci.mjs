@@ -27,6 +27,8 @@ export async function waitForSuccessfulWorkflowRun(loadRuns, head, workflowName 
   for (;;) {
     if (now() >= deadlineMs) throw workflowWaitTimeout(workflowName, head, observed);
     const runs = await loadRuns();
+    // The network call is part of the deadline, including the final workflow.
+    if (now() >= deadlineMs) throw workflowWaitTimeout(workflowName, head, observed);
     let run = null;
     try {
       run = latestPushWorkflowRun(runs, head, workflowName);
@@ -58,14 +60,28 @@ function latestPushWorkflowRun(runs, head, workflowName) {
   if (!Array.isArray(runs)) throw new Error("GitHub Actions response is not an array");
   validateReleaseHead(head);
   const label = String(workflowName || "workflow");
-  const matching = runs
-    .filter((run) => run && run.headSha === head && run.event === "push")
-    .sort((left, right) => String(right.createdAt || "").localeCompare(String(left.createdAt || "")));
-  const run = matching[0];
+  const matching = runs.filter(run => run && run.headSha === head && run.event === "push");
+  let run;
+  let newest = -Infinity;
+  for (const candidate of matching) {
+    const created = typeof candidate.createdAt === "string" ? Date.parse(candidate.createdAt) : NaN;
+    if (!Number.isFinite(created)) throw new Error(`${label} run has an invalid creation time`);
+    // Several runs can share a timestamp. A green row may not mask a tied
+    // failure or pending run merely because it came first in the response.
+    if (created > newest || (created === newest && blockingRank(candidate) > blockingRank(run))) {
+      newest = created;
+      run = candidate;
+    }
+  }
   if (!run) {
     throw new Error(`no push-triggered ${label} run exists for release commit ${head}; wait for GitHub Actions to register the run and retry`);
   }
   return run;
+}
+
+function blockingRank(run) {
+  if (run.status !== "completed") return 1;
+  return run.conclusion === "success" ? 0 : 2;
 }
 
 function validateReleaseHead(head) {

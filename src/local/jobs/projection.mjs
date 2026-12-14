@@ -5,7 +5,7 @@ import { clampInteger } from "../../shared/numbers.mjs";
 import serverMetadata from "../../shared/server-metadata.json" with { type: "json" };
 import { ACTIVE_JOB_STATES, managedJobMainOutcome } from "./terminal-base.mjs";
 import { assertSupportedManagedJobPlan } from "./plan-compatibility.mjs";
-import { createMonotonicDeadline } from "../core/timing.mjs";
+import { createMonotonicDeadline, isoInstantNanoseconds } from "../core/timing.mjs";
 import { managedJobDependencyCount } from "./dependencies.mjs";
 import { managedJobRecoveryAttempts, managedJobRecoveryHistory, managedJobRecoveryHistoryComplete } from "./redaction.mjs";
 import { redactSensitiveProcessOutput } from "../process/settlement.mjs";
@@ -248,13 +248,15 @@ export function projectManagedJobResult(result, { includeResourceAdmissionTiming
 
 /**
  * Return the stable public status shape without runner identity or internal paths.
- * @param {{job_id?: unknown, name?: unknown, continuation_mode?: unknown, status?: unknown, main_outcome?: unknown, created_at?: unknown, started_at?: unknown,
+ * @param {{job_id?: unknown, name?: unknown, continuation_mode?: unknown, status?: unknown, main_outcome?: unknown, created_at?: unknown, updated_at?: unknown, started_at?: unknown,
  * finished_at?: unknown, current_phase?: unknown, current_step?: unknown, approval?: unknown, plan_sha256?: unknown,
  * cleanup_guarantee?: unknown, error_class?: unknown, cleanup_error_class?: unknown, recovery_attempts?: unknown, recovery_history?: unknown, result_persisted?: unknown,
  * terminal_record_error_class?: unknown, artifact_cleanup_pending?: unknown, artifact_cleanup_error_class?: unknown,
  * dependency_total?: unknown, dependency_pending_count?: unknown}} status
  */
 export function publicStatus(status) {
+  const updated = status.updated_at;
+  const hasUpdate = isoInstantNanoseconds(updated) !== null;
   return {
     job_id: status.job_id,
     name: status.name,
@@ -262,6 +264,7 @@ export function publicStatus(status) {
     status: status.status,
     main_outcome: managedJobMainOutcome(status),
     created_at: status.created_at,
+    ...(hasUpdate ? { updated_at: updated } : {}),
     started_at: status.started_at ?? null,
     finished_at: status.finished_at ?? null,
     current_phase: status.current_phase ?? null,

@@ -14,7 +14,7 @@ export function prepareApplicationObservationElements(rawElements, { maxElements
   const source = Array.isArray(rawElements) ? rawElements : [];
   const limit = boundedLimit(maxElements, source.length || 1);
   const query = (normalizeText(focusQuery) || "").slice(0, 1000);
-  const bounds = normalizeBox(windowBounds);
+  const bounds = normalizedWindowBounds(windowBounds);
   const occurrences = new Map();
   const candidates = source.map((rawElement, sourceIndex) => {
     const element = plainRecord(rawElement) ? rawElement : {};
@@ -22,10 +22,10 @@ export function prepareApplicationObservationElements(rawElements, { maxElements
     const selectorKey = selector ? JSON.stringify(selector) : "";
     const occurrence = selectorKey ? occurrences.get(selectorKey) || 0 : null;
     if (selectorKey) occurrences.set(selectorKey, occurrence + 1);
-    const screenBox = normalizeBox(element?.screen_box);
-    const ownerWindowBox = normalizeBox(element?.window_screen_box);
+    const screenBox = normalizedWindowBounds(element?.screen_box);
+    const ownerWindowBox = normalizedWindowBounds(element?.window_screen_box);
     const ownerMatchesWindow = bounds
-      ? ownerWindowBox ? sameBox(ownerWindowBox, bounds) : !requireWindowOwnership
+      ? ownerWindowBox ? sameApplicationBounds(ownerWindowBox, bounds) : !requireWindowOwnership
       : false;
     const localBox = ownerMatchesWindow ? windowLocalBox(screenBox, bounds) : null;
     const visible = bounds && screenBox ? localBox !== null : null;
@@ -176,35 +176,19 @@ function applicationQueryScore(element, query) {
   return score;
 }
 
-function windowLocalBox(screenBox, windowBounds) {
-  const box = normalizeBox(screenBox);
-  if (!box || !windowBounds || box.width <= 0 || box.height <= 0) return null;
+function windowLocalBox(box, windowBounds) {
+  if (!box || !windowBounds) return null;
   const left = Math.max(box.x, windowBounds.x);
   const top = Math.max(box.y, windowBounds.y);
   const right = Math.min(box.x + box.width, windowBounds.x + windowBounds.width);
   const bottom = Math.min(box.y + box.height, windowBounds.y + windowBounds.height);
   if (!(right > left && bottom > top)) return null;
   return {
-    x: round2(left - windowBounds.x),
-    y: round2(top - windowBounds.y),
-    width: round2(right - left),
-    height: round2(bottom - top),
+    x: left - windowBounds.x,
+    y: top - windowBounds.y,
+    width: right - left,
+    height: bottom - top,
   };
-}
-
-function sameBox(left, right) {
-  return ["x", "y", "width", "height"].every((key) => Math.abs(left[key] - right[key]) <= 1);
-}
-
-function normalizeBox(value) {
-  if (!plainRecord(value)) return null;
-  const box = {};
-  for (const key of ["x", "y", "width", "height"]) {
-    const number = value[key];
-    if (typeof number !== "number" || !Number.isFinite(number)) return null;
-    box[key] = number;
-  }
-  return box.width > 0 && box.height > 0 ? box : null;
 }
 
 function normalizeText(value) {
@@ -215,10 +199,6 @@ function normalizeText(value) {
 function boundedLimit(value, fallback) {
   if (Number.isSafeInteger(value) && value > 0) return value;
   return Number.isSafeInteger(fallback) && fallback > 0 ? fallback : 1;
-}
-
-function round2(value) {
-  return Math.round(value * 100) / 100;
 }
 
 function plainRecord(value) {
@@ -254,45 +234,52 @@ export function applicationPointTarget(observation, privateState, action, value)
       details: { reason: "application_visual_snapshot_not_actionable" },
     });
   }
-  const candidates = applicationPointCandidates(observation, binding, x, y);
+  const hits = applicationPointCandidates(observation, binding, x, y);
+  // Resolve the full hit set before the four-item display budget. Decorative children
+  // must neither conceal an ambiguity nor push an actionable ancestor into pixel fallback.
   const semanticDelivery = action === "click" && observation.capabilities?.snapshot_bound_semantic_points === true
-    ? applicationSemanticPointDelivery(observation, privateState, candidates)
+    ? applicationSemanticPointDelivery(privateState, hits)
     : null;
   if (!semanticDelivery && observation.capabilities?.snapshot_bound_visual_points !== true) {
-    throw new BridgeError("conflict", "application point did not resolve uniquely to an actionable Accessibility element and no snapshot-bound pixel backend is available", {
-      details: { reason: "application_visual_snapshot_not_actionable" },
-    });
+    throw unavailableApplicationPoint();
   }
+  const candidates = hits.slice(0, 4);
+  if (semanticDelivery && !candidates.includes(semanticDelivery.element)) candidates[3] = semanticDelivery.element;
   return {
     kind: "point",
     normalized_x: x,
     normalized_y: y,
     window_binding: binding,
     semantic_delivery: semanticDelivery,
-    semantic_point_candidates: candidates,
+    semantic_point_candidates: candidates.map((element) => sanitizeApplicationPointCandidate({
+      ...element,
+      name: [element.name, element.title, element.description].find((label) => typeof label === "string"),
+    })),
   };
 }
 
-function applicationSemanticPointDelivery(observation, privateState, candidates) {
-  const bindings = privateState?.application_ref_bindings;
-  if (!bindings?.get) return null;
-  const matches = [];
-  for (const candidate of candidates) {
-    const ref = typeof candidate?.ref === "string" ? candidate.ref : "";
-    const element = (observation.semantic?.elements || []).find((item) => item?.ref === ref) || null;
-    const binding = ref ? bindings.get(ref) || null : null;
-    if (!element || !binding || !applicationElementSupportsPointClick(element)) continue;
-    matches.push({
-      ref,
-      element,
-      selector: binding.selector,
-      occurrence: binding.occurrence,
-      inspection: privateState?.application_inspection || null,
-      owner_window_bounds: binding.owner_window_bounds || null,
-      screen_box: binding.screen_box || null,
-    });
-  }
-  return matches.length === 1 ? matches[0] : null;
+function unavailableApplicationPoint() {
+  return new BridgeError("conflict", "application point cannot be resolved safely; observe again or select a semantic ref", {
+    details: { reason: "application_visual_snapshot_not_actionable" },
+  });
+}
+
+function applicationSemanticPointDelivery(privateState, hits) {
+  const matches = hits.filter(applicationElementSupportsPointClick);
+  if (!matches.length) return null;
+  const [element] = matches;
+  const ref = element.ref;
+  const binding = privateState?.application_ref_bindings?.get?.(ref);
+  if (matches.length !== 1 || !binding) throw unavailableApplicationPoint();
+  return {
+    ref,
+    element,
+    selector: binding.selector,
+    occurrence: binding.occurrence,
+    inspection: privateState?.application_inspection || null,
+    owner_window_bounds: binding.owner_window_bounds || null,
+    screen_box: binding.screen_box || null,
+  };
 }
 
 function applicationPointCandidates(observation, binding, normalizedX, normalizedY) {
@@ -304,19 +291,10 @@ function applicationPointCandidates(observation, binding, normalizedX, normalize
   for (const element of observation.semantic?.elements || []) {
     const box = normalizedWindowBounds(element?.bounding_box);
     if (!box || x < box.x || y < box.y || x > box.x + box.width || y > box.y + box.height) continue;
-    candidates.push({
-      ref: typeof element.ref === "string" ? element.ref : "",
-      role: typeof element.role === "string" ? element.role : "",
-      name: typeof element.name === "string" ? element.name.slice(0, 500)
-        : typeof element.title === "string" ? element.title.slice(0, 500)
-          : typeof element.description === "string" ? element.description.slice(0, 500) : "",
-      sensitive: element.sensitive === true,
-      bounding_box: box,
-      area: box.width * box.height,
-    });
+    candidates.push({ element, area: box.width * box.height });
   }
-  candidates.sort((left, right) => left.area - right.area || left.ref.localeCompare(right.ref));
-  return candidates.slice(0, 4).map(({ area: _area, ...candidate }) => candidate);
+  candidates.sort((a, b) => a.area - b.area || a.element.ref.localeCompare(b.element.ref));
+  return candidates.map(({ element }) => element);
 }
 
 export function currentApplicationSemanticPointCandidates(elements, target) {
@@ -369,6 +347,16 @@ export function sameApplicationWindowIdentity(expected, current) {
   return sameApplicationBounds(normalizedWindowBounds(expected.bounds), bounds);
 }
 
+export function applicationOwnerWindowContinues(before, after) {
+  return (!before && !after) || sameApplicationBounds(normalizedWindowBounds(before), normalizedWindowBounds(after));
+}
+
+export function applicationWindowChanged(before, after) {
+  const expected = before?.application_window_identity;
+  const current = after?.application_window_identity;
+  return Boolean(expected && !sameApplicationWindowIdentity(expected, { id: current?.window_id, bounds: current?.bounds }));
+}
+
 export function applicationCaptureCoherence({ screenshotRequested, hasImage, windowCoherent }) {
   if (!screenshotRequested) return "single_accessibility_inspection";
   if (!hasImage) return "accessibility_only_after_screenshot_failure";
@@ -398,16 +386,21 @@ export function applicationTargetHasGeometry(target) {
   return Boolean(geometry.owner_window_bounds || geometry.screen_box);
 }
 
-export function applicationTargetGeometryMatches(element, target) {
+export function applicationTargetGeometryMatches(element, target, window = null) {
   const expected = applicationTargetGeometry(target);
+  if (window && expected.owner_window_bounds && !applicationOwnerWindowContinues(expected.owner_window_bounds, window.bounds)) return false;
   if (expected.owner_window_bounds && !sameApplicationBounds(expected.owner_window_bounds, normalizedWindowBounds(element?.window_screen_box))) return false;
   if (expected.screen_box && !sameApplicationBounds(expected.screen_box, normalizedWindowBounds(element?.screen_box))) return false;
   return true;
 }
 
-export function applyApplicationTargetGeometry(call, target) {
+export function applyApplicationTargetGeometry(call, target, window = null) {
+  if (target && window) {
+    call.expected_window_id = window.window_id;
+    call.expected_window_bounds = window.bounds;
+  }
   const geometry = applicationTargetGeometry(target);
-  if (geometry.owner_window_bounds) call.expected_window_bounds = geometry.owner_window_bounds;
+  if (geometry.owner_window_bounds) call.expected_window_bounds ??= geometry.owner_window_bounds;
   if (geometry.screen_box) call.expected_element_bounds = geometry.screen_box;
   return call;
 }
@@ -444,21 +437,19 @@ export function validPointScreenshotQuality(value) {
 }
 
 export function positiveNativeViewport(value) {
-  return Boolean(value && typeof value === "object" && !Array.isArray(value)
-    && typeof value.width === "number" && Number.isFinite(value.width) && value.width > 0
-    && typeof value.height === "number" && Number.isFinite(value.height) && value.height > 0
-    && typeof value.scale === "number" && Number.isFinite(value.scale) && value.scale > 0);
+  if (!plainRecord(value)) return false;
+  const { width, height, scale, offset_left = 0, offset_top = 0 } = value;
+  // CSS page scroll (x/y) is not a visual viewport offset. Match the extension's point guard.
+  return Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0
+    && Number.isFinite(scale) && Math.abs(scale - 1) <= 0.001
+    && Number.isFinite(offset_left) && Math.abs(offset_left) <= 0.5
+    && Number.isFinite(offset_top) && Math.abs(offset_top) <= 0.5;
 }
 
 export function sameVisualViewport(expected, current) {
-  if (!positiveNativeViewport(expected) || !positiveNativeViewport(current)) return false;
-  for (const key of ["width", "height", "scale"]) {
-    if (Math.abs(expected[key] - current[key]) > 0.5) return false;
-  }
-  const offsetLeft = current.offset_left === undefined || current.offset_left === null ? 0 : current.offset_left;
-  const offsetTop = current.offset_top === undefined || current.offset_top === null ? 0 : current.offset_top;
-  if (typeof offsetLeft !== "number" || !Number.isFinite(offsetLeft) || typeof offsetTop !== "number" || !Number.isFinite(offsetTop)) return false;
-  return Math.abs(current.scale - 1) <= 0.001 && Math.abs(offsetLeft) <= 0.5 && Math.abs(offsetTop) <= 0.5;
+  return positiveNativeViewport(expected) && positiveNativeViewport(current)
+    && Math.abs(expected.width - current.width) <= 0.5
+    && Math.abs(expected.height - current.height) <= 0.5;
 }
 
 export function sanitizeApplicationPointCandidate(value) {

@@ -2,7 +2,7 @@
   if (globalThis.__machineBridgeBrowserOperations) return;
 
   const MAX_ACCESSIBLE_FRAMES = 64;
-  const PAGE_AUTOMATION_VERSION = 6;
+  const PAGE_AUTOMATION_VERSION = 7;
   const rendererRequests = new Map();
   const MAX_RENDERER_REQUESTS = 64;
   const {
@@ -18,9 +18,13 @@
     if (method === "get_source") return getSource(params, state);
     if (method === "inspect_page") return inspectPage(params, state);
     if (method === "observe_computer") return observeComputer(params, state);
+    if (method === "observe_computer_row") return observeComputerRow(params, state);
+    if (method === "computer_row_click") return clickComputerRow(params, state);
     if (method === "document_state") return documentState(params);
     if (method === "point_action") return pointAction(params, state);
     if (method === "backend_node_action") return backendNodeAction(params, state);
+    if (method === "computer_form_field") return computerFormField(params, state);
+    if (method === "verify_computer_form_field") return computerFormField(params, state, true);
     if (method === "action") return browserAction(params, state);
     if (method === "fill_form") return fillForm(params, state);
     if (method === "upload_files") return uploadFiles(params, state);
@@ -447,6 +451,101 @@
     };
   }
 
+  // Row-scoped methods are never translated into a generic inspect or action.
+  // An older extension must fail rather than dropping the parent constraint.
+  async function observeComputerRow(params, state) {
+    const tab = await resolveTab(params.tabId);
+    assertPageTab(tab);
+    throwIfCancelled(state);
+    const [execution] = await executePageAutomation({ tabId: tab.id, frameIds: [0] }, "inspectRow", { rowLocator: params.rowLocator });
+    throwIfCancelled(state);
+    const current = await documentState({ tabId: tab.id });
+    const row = execution?.result;
+    if (execution?.frameId !== 0 || !row?.document?.epoch || !row.document.url
+        || current.tab_id !== tab.id || row.document.url !== tab.url || current.url !== tab.url
+        || current.document_url !== tab.url || current.document_epoch !== row.document.epoch
+        || !/^https?:\/\//iu.test(tab.url)) throw new Error("snapshot_ref_identity_changed_before_dispatch");
+    const { epoch, url } = row.document;
+    return {
+      tab_id: tab.id, url, title: "", document_epoch: epoch, _machine_row: row._machine_row,
+      capture: { navigation_coherent: true, frame_epochs_coherent: true, semantic_epoch: epoch, screenshot_source: "none" },
+      semantic: {
+        tab_id: tab.id, url, frames_truncated: false, total_elements: row.elements.length, max_elements: 1,
+        selection: { row_scoped: true },
+        frames: [{ frame_id: 0, document: { epoch, url }, truncated: row.truncated, elements: row.elements }],
+      },
+    };
+  }
+
+  async function clickComputerRow(raw, state) {
+    const deadline = performance.now() + boundedRequestTimeout(state?.timeoutMs);
+    const params = normalizeBrowserActionParams(raw);
+    const { tabId, frameId, expectedTabUrl, expectedDocumentEpoch } = params;
+    const declined = { ok: false, tab_id: tabId, row_verified: false };
+    if (!Number.isSafeInteger(tabId) || tabId < 1 || frameId !== 0 || params.action !== "click"
+        || params.inputMode !== "dom" || !params.selector?.ref || !params.expectedRow
+        || params.expectedFrameEpoch !== expectedDocumentEpoch || params.expectedFrameUrl !== expectedTabUrl
+        || params.waitFor !== "none" || params.value !== null || params.key || params.url) return declined;
+    throwIfCancelled(state);
+    const before = await documentState({ tabId });
+    if (before.tab_id !== tabId || before.url !== expectedTabUrl || before.document_url !== expectedTabUrl
+        || before.document_epoch !== expectedDocumentEpoch || performance.now() + 250 >= deadline) return declined;
+    throwIfCancelled(state);
+    const [execution] = await executePageMutation({ tabId, frameIds: [0] }, "clickRow", params, state, deadline);
+    if (execution?.frameId !== 0 || typeof execution.result?.row_verified !== "boolean") throw pageMutationSettlementUnknown();
+    return execution.result.row_verified ? { ok: true, tab_id: tabId, row_verified: true } : declined;
+  }
+
+  // A separate RPC prevents an older peer from treating a verified field as a
+  // best-effort action. Spend one lease on both identity checks and readback.
+  async function computerFormField(raw, state, verifyOnly = false) {
+    const deadline = performance.now() + boundedRequestTimeout(state?.timeoutMs);
+    let dispatched = false;
+    try {
+      const params = normalizeBrowserActionParams(raw);
+      const { tabId, frameId, expectedDocumentEpoch } = params;
+      const expectedFrameEpoch = exactOptionalAuthorityString(params.expectedFrameEpoch, 9000);
+      const expectedFrameUrl = exactOptionalAuthorityString(params.expectedFrameUrl, 8192);
+      if (!Number.isSafeInteger(tabId) || tabId < 1 || frameId === null
+          || !expectedDocumentEpoch || !expectedFrameEpoch || !expectedFrameUrl
+          || !["fill", "check", "uncheck"].includes(params.action) || params.inputMode !== "dom"
+          || !params.selector?.ref || params.expectedIdentity?.sensitive !== false) {
+        throw new Error("invalid form binding");
+      }
+      throwIfCancelled(state);
+      const before = await documentState({ tabId });
+      const topUrl = before.document_url;
+      const top = new URL(topUrl);
+      if (before.tab_id !== tabId || before.document_epoch !== expectedDocumentEpoch || before.url !== topUrl
+          || (params.expectedTabUrl && params.expectedTabUrl !== topUrl)
+          || !["https:", "http:"].includes(top.protocol) || new URL(expectedFrameUrl).origin !== top.origin
+          || (frameId === 0 && (expectedFrameEpoch !== expectedDocumentEpoch || expectedFrameUrl !== topUrl))
+          || performance.now() + 250 >= deadline) throw new Error("invalid form document");
+      throwIfCancelled(state);
+      dispatched = !verifyOnly;
+      const operation = verifyOnly ? "verifyComputerFormField" : "computerFormField";
+      const [execution] = await executePageMutation({ tabId, frameIds: [frameId] }, operation, {
+        ...pageActionPayload(params), expectedFrameEpoch, expectedFrameUrl, topUrl,
+      }, state, deadline);
+      const after = await documentState({ tabId });
+      throwIfCancelled(state);
+      const proof = execution?.result;
+      if (performance.now() >= deadline || execution?.frameId !== frameId || after.tab_id !== tabId
+          || after.document_epoch !== expectedDocumentEpoch || after.document_url !== topUrl || after.url !== topUrl
+          || proof?.supported !== true || typeof proof.matched !== "boolean" || typeof proof.stable !== "boolean") {
+        throw new Error("invalid form evidence");
+      }
+      const matched = proof.matched && proof.stable;
+      return { ok: true, tab_id: tabId, form_evidence: {
+        supported: true, matched, stable: matched,
+        reason: matched ? "compared" : proof.reason === "target_changed" ? "target_changed" : "not_matched",
+      } };
+    } catch {
+      if (dispatched) throw pageMutationSettlementUnknown();
+      throw new Error("snapshot_ref_identity_changed_before_dispatch");
+    }
+  }
+
   async function browserAction(params, state) {
     params = normalizeBrowserActionParams(params);
     throwIfCancelled(state);
@@ -560,8 +659,16 @@
         } else if (params.action === "type_text") {
           details.text = params.value || "";
         }
-        await api.perform(tab.id, params.action, details);
-        return { ...prepared.result, input_mode: "trusted", trusted_input_fallback: false };
+        const { epoch, ...result } = prepared.result;
+        const verifyTarget = !params.expectedIdentity ? null : async () => {
+          const [checked] = await executePageAutomation({ tabId: tab.id, frameIds: [0] }, "inputTarget", {
+            ref: result.element?.ref, expectedIdentity: params.expectedIdentity, epoch, action: params.action, point: details.point,
+          });
+          if (checked?.result !== true) throw new Error("snapshot_ref_identity_changed_before_dispatch");
+          throwIfCancelled(state);
+        };
+        await api.perform(tab.id, params.action, details, verifyTarget);
+        return { ...result, input_mode: "trusted", trusted_input_fallback: false };
       } catch (error) {
         const detail = String(error?.message || error).replace(/\s+/g, " ").slice(0, 500);
         throw new Error(`trusted browser input may have been partially dispatched; the action outcome is unknown. Inspect the page before retrying. (${detail})`);
@@ -873,15 +980,16 @@
     }
   }
 
-  async function executePageMutation(target, method, params, state) {
-    await chrome.scripting.executeScript({ target, files: ["page-automation.js"] });
+  async function executePageMutation(target, method, params, state, deadline = null) {
+    await injectPageModule(target, method);
     throwIfCancelled(state);
+    if (deadline !== null && performance.now() + 250 >= deadline) throw new Error("browser request cancelled");
     if (rendererRequests.size >= MAX_RENDERER_REQUESTS) throw new Error("too many active renderer requests");
     const token = crypto.randomUUID();
     if (rendererRequests.has(token)) throw new Error("renderer request identity collision");
     const lease = {
       state, tabId: target.tabId, frameId: target.frameIds?.[0] ?? 0,
-      deadline: performance.now() + boundedRequestTimeout(state?.timeoutMs),
+      deadline: deadline ?? performance.now() + boundedRequestTimeout(state?.timeoutMs),
     };
     rendererRequests.set(token, lease);
     let executions;
@@ -955,8 +1063,14 @@
     return new Error(`browser action may have been dispatched; the action outcome is unknown because the page mutation scripting call did not settle. Inspect the page before retrying. (${detail})`);
   }
 
+  function injectPageModule(target, method) {
+    return method === "clickRow" || method === "inspectRow"
+      ? chrome.scripting.executeScript({ target, files: ["page-automation.js", "page-row.js"] })
+      : chrome.scripting.executeScript({ target, files: ["page-automation.js"] });
+  }
+
   function executePageAutomation(target, method, params) {
-    return chrome.scripting.executeScript({ target, files: ["page-automation.js"] })
+    return injectPageModule(target, method)
       .then(() => chrome.scripting.executeScript({
         target,
         func: (operation, payload) => {

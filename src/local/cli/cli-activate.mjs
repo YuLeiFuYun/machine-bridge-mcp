@@ -12,12 +12,13 @@ import { scheduleServiceRestart } from "../deploy/service-handoff.mjs";
 import { loadServiceOwner } from "../deploy/service-owner.mjs";
 
 const BOOLEAN_OPTIONS = new Set([
-  "help", "version", "quiet", "json", "verbose", "rotateSecrets", "forceWorker",
+  "help", "version", "quiet", "json", "html", "strict", "verbose", "rotateSecrets", "forceWorker",
   "daemonOnly", "noAutostart", "noWrite", "noExec", "fullEnv", "unrestrictedPaths", "absolutePaths",
   "yes", "keepWorker", "allowInsecurePermissions", "showPaths", "repairResourceCoordinator", "progressive", "allTools",
 ]);
 
 const VALUE_OPTIONS = new Set([
+  "input", "from", "to", "bucket", "timezone", "sourceTimezone", "model", "lang",
   "workspace", "stateDir", "workerName", "profile", "execMode", "client", "logLevel", "logFormat", "ttl", "role",
 ]);
 
@@ -36,6 +37,7 @@ const COMMAND_OPTIONS = new Map(Object.entries({
   stdio: new Set(["workspace", "stateDir", "profile", "execMode", "noWrite", "noExec", "fullEnv", "unrestrictedPaths", "absolutePaths", "verbose", "quiet", "logLevel", "logFormat", "progressive", "allTools"]),
   "client-config": new Set(["workspace", "stateDir", "profile", "client", "json", "progressive", "allTools"]),
   status: new Set(["workspace", "stateDir"]),
+  usage: new Set(["input", "from", "to", "bucket", "timezone", "sourceTimezone", "model", "json", "html", "lang", "strict"]),
   doctor: new Set(["workspace", "stateDir", "repairResourceCoordinator"]),
   verify: new Set(["workspace", "stateDir", "json"]),
   pair: new Set(["stateDir", "ttl", "role", "json"]),
@@ -60,6 +62,7 @@ const STATIC_POSITIONAL_RULES = new Map([
   ["client-config", Object.freeze({ max: 1, tooMany: "client-config accepts at most one positional client name" })],
   ["uninstall", Object.freeze({ max: 0, tooMany: "uninstall does not accept positional arguments" })],
   ["verify", Object.freeze({ max: 0, tooMany: "verify does not accept positional arguments" })],
+  ["usage", Object.freeze({ max: 0, tooMany: "usage does not accept positional arguments" })],
   ["pair", Object.freeze({ max: 0, tooMany: "pair does not accept positional arguments" })],
 ]);
 
@@ -126,19 +129,24 @@ export function parseArgs(argv) {
     if (!rawKey) throw new Error("invalid empty option");
     const key = toCamel(rawKey);
     if (!BOOLEAN_OPTIONS.has(key) && !VALUE_OPTIONS.has(key)) throw new Error(`Unknown option: --${rawKey}`);
-    if (Object.prototype.hasOwnProperty.call(out, key)) throw new Error(`Duplicate option: --${rawKey}`);
+    if (key !== "input" && Object.hasOwn(out, key)) throw new Error(`Duplicate option: --${rawKey}`);
     if (BOOLEAN_OPTIONS.has(key)) {
       out[key] = separator >= 0 ? parseBooleanOption(raw.slice(separator + 1), rawKey) : true;
       continue;
     }
     const value = separator >= 0 ? raw.slice(separator + 1) : argv[++index];
     if (value === undefined || value === "" || value.startsWith("--")) throw new Error(`Option --${rawKey} requires a value`);
-    out[key] = value;
+    if (key === "input") (out.input ??= []).push(value);
+    else out[key] = value;
   }
   return out;
 }
 
 export function validateCommandOptions(command, args) {
+  if (command === "usage" && args.html && args.json) throw new Error("--html and --json cannot be used together");
+  if (command === "usage" && args.lang !== undefined && args.lang !== "en" && args.lang !== "zh-CN") {
+    throw new Error("--lang must be en or zh-CN");
+  }
   if ((command === "stdio" || command === "client-config") && args.progressive) {
     throw new Error("--progressive is unsupported by MCP 2026-07-28; use host-side tool discovery or --all-tools");
   }

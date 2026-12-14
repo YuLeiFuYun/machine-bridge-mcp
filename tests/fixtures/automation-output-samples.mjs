@@ -11,6 +11,9 @@ import { publicError } from "../../src/local/core/errors.mjs";
 import { toolResult } from "../../src/local/runtime/observability.mjs";
 import { textToolResult } from "../../src/worker/mcp/jsonrpc.ts";
 import { appSnapshot, appStub, browserSnapshot, browserStub, managerWith, PNG_A_BASE64 } from "./computer-use/common.mjs";
+import { computerUseModelOutputSamples } from "./model-acceptance/desktop.mjs";
+import { computerNavigationOutputSamples } from "./computer-navigation.mjs";
+import { computerRowOutputSamples } from "./computer-row-samples.mjs";
 
 const url = "https://example.test/";
 const tab = { id: 41, windowId: 7, title: "Example", url, active: true, status: "complete" };
@@ -87,6 +90,7 @@ async function computerSamples(record) {
     const observed = record("computer_observe", await manager.observe({
       surface: "browser", include_screenshot: outcome === "completed", include_marks: outcome === "completed",
     }));
+    if (outcome === "completed") assert.equal(typeof observed.set_of_marks_omitted_reason, "string");
     const acted = record("computer_act", await manager.act({
       surface: "browser", action: "click", snapshot_id: observed.snapshot_id, target: selector,
       input_mode: "dom", post_screenshot: "never",
@@ -94,6 +98,14 @@ async function computerSamples(record) {
     if (outcome === "unknown") assert.equal(acted.dispatch_status, "unknown");
     if (outcome === "post_unavailable") assert.equal(acted.post_observation, null);
   }
+  const alignedSnapshot = browserSnapshot(url, "e1");
+  alignedSnapshot.frames[0].frame_id = 0;
+  const marksManager = managerWith({ browser: browserStub({ inspectQueue: [alignedSnapshot], enhanced: true }) });
+  const withMarks = record("computer_observe", await marksManager.observe({
+    surface: "browser", tab_id: 41, include_screenshot: true, include_marks: true,
+  }));
+  assert.equal(withMarks.set_of_marks[0].ref, "e1");
+  assert.match(withMarks.set_of_marks_svg, /<svg/u);
   const manager = managerWith({ applications: appStub({
     inspectQueue: [appSnapshot(false, false), appSnapshot(false, false), appSnapshot(true, true)], repeatLastInspect: true,
   }) });
@@ -142,6 +154,9 @@ export async function automationOutputSamples() {
   record("operate_local_application", await app.operateApplication({ application, action: "activate" }));
   record("operate_local_application", await app.operateApplication({ application, action: "focus", selector: { role: "AXButton" } }));
   await computerSamples(record);
+  for (const [name, result] of await computerUseModelOutputSamples()) record(name, result);
+  for (const [name, result] of await computerNavigationOutputSamples()) record(name, result);
+  for (const [name, result] of await computerRowOutputSamples()) record(name, result);
   const pending = { method: "manage_tabs", activation: true, dispatchAttempted: true };
   for (const error of [
     browserRequestResponseError("activation failed", pending, { phase: "activated", settlement: "unknown" }),

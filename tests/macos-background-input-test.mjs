@@ -68,7 +68,21 @@ async function projectsPublicPidKeyboardWithoutVisualOptIn() {
     await assert.rejects(() => service.keystroke({ pid: "321", process_generation: "gen-321", text: "x" }), /pid must be a positive integer/);
     await assert.rejects(() => service.keystroke({ pid: 321, process_generation: "gen-321", text: "x", timeout_seconds: "5" }), /timeout_seconds must be from 1 to 120/);
     await assert.rejects(() => service.keyPress({ pid: 321, process_generation: ["gen-321"], key: "Enter" }), /process_generation is invalid/);
+    const window = { window_id: 21, window_x: -120, window_y: 5, window_width: 700, window_height: 400 };
+    const bound = { pid: 321, process_generation: "gen-321", ...window };
+    for (const key of Object.keys(window)) {
+      const incomplete = { ...bound };
+      delete incomplete[key];
+      await assert.rejects(service.keyPress({ ...incomplete, key: "Tab" }), /window_/);
+      await assert.rejects(service.keystroke({ ...incomplete, text: "x" }), /window_/);
+    }
     assert.equal(helperPayloads.length, 2, "invalid or coercible keyboard authority reached the native helper");
+    await service.keystroke({ ...bound, text: "y" });
+    await service.keyPress({ ...bound, key: "Tab" });
+    assert.deepEqual(helperPayloads.slice(2), [
+      { operation: "unicode_keystroke", ...bound, text: "y" },
+      { operation: "key_press", ...bound, key: "Tab" },
+    ]);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

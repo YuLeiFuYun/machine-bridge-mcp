@@ -1,3 +1,4 @@
+import { positiveNativeViewport } from "./computer-use-geometry.mjs";
 import {
   MAX_APPLICATION_POST_ELEMENTS,
   applicationElementSummary,
@@ -117,9 +118,10 @@ export function projectPostObservation(observation, detail) {
 
 function browserCaptureMetadata(captured, args) {
   const source = record(captured?.capture);
+  const screenshot = args.include_screenshot !== false && source.screenshot_source !== "none";
   return {
     semantic: true,
-    screenshot: args.include_screenshot !== false,
+    screenshot,
     atomic: source.atomic === true,
     navigation_coherent: source.navigation_coherent === true,
     frame_epochs_coherent: source.frame_epochs_coherent === true,
@@ -128,10 +130,10 @@ function browserCaptureMetadata(captured, args) {
     cdp_epoch: privateBrowserString(source.cdp_epoch, 9000),
     cdp: source.cdp === true,
     cdp_components: publicRecordOrNull(source.cdp_components),
-    screenshot_source: privateBrowserString(source.screenshot_source, 64) || "none",
+    screenshot_source: screenshot ? privateBrowserString(source.screenshot_source, 64) || "none" : "none",
     screenshot_format: source.screenshot_format === "png" || source.screenshot_format === "jpeg" ? source.screenshot_format : "",
     screenshot_quality: validScreenshotQuality(source.screenshot_quality),
-    screenshot_sha256: validSha256(source.screenshot_sha256),
+    screenshot_sha256: screenshot ? validSha256(source.screenshot_sha256) : "",
     ...(privateBrowserText(source.fallback_reason, 500) ? { fallback_reason: privateBrowserText(source.fallback_reason, 500) } : {}),
     ...(privateBrowserText(source.screenshot_fallback_reason, 500) ? { screenshot_fallback_reason: privateBrowserText(source.screenshot_fallback_reason, 500) } : {}),
   };
@@ -153,7 +155,7 @@ function browserCapabilities(captured, accessibility, capture) {
     snapshot_bound_visual_points: capture.screenshot_source === "cdp_surface"
       && capture.navigation_coherent === true
       && Boolean(capture.screenshot_sha256)
-      && isPositiveViewport(captured?.viewport),
+      && positiveNativeViewport(captured?.viewport),
     visual_grounding: false,
   };
 }
@@ -286,13 +288,6 @@ function compactApplicationObservation(observation, base) {
 function validScreenshotQuality(value) {
   if (value === undefined || value === null) return null;
   return Number.isInteger(value) && value >= 1 && value <= 100 ? value : null;
-}
-
-function isPositiveViewport(value) {
-  return Boolean(value
-    && typeof value.width === "number" && Number.isFinite(value.width) && value.width > 0
-    && typeof value.height === "number" && Number.isFinite(value.height) && value.height > 0
-    && typeof value.scale === "number" && Number.isFinite(value.scale) && value.scale > 0);
 }
 
 function record(value) {

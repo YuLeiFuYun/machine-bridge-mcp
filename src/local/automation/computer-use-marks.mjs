@@ -21,6 +21,7 @@
  *   geometry?: RawBounds,
  *   role?: unknown,
  *   tag?: unknown,
+ *   type?: unknown,
  *   name?: unknown,
  *   label?: unknown,
  *   placeholder?: unknown,
@@ -44,9 +45,7 @@
  */
 
 /**
- * Projects interactive elements into Set-of-Marks (SoM) bounding boxes with numeric visual IDs.
- * Aligns vision-language observations with discrete action targets.
- * Reference: Set-of-Mark Prompting (arXiv:2310.11441) and OmniParser (arXiv:2408.00203).
+ * Keep the producer's coordinate space. Missing origins and coercible values are not geometry.
  *
  * @param {MarkableElement} el
  * @param {number | null} maxW
@@ -56,14 +55,14 @@
 function clipMarkBounds(el, maxW, maxH) {
   const b = el.rect || el.bounding_box || el.bounds || el.geometry;
   if (!b || typeof b !== "object") return null;
-  const rawX = Number(b.x ?? b.left ?? 0);
-  const rawY = Number(b.y ?? b.top ?? 0);
-  const rawWidth = Number(b.width ?? b.w ?? 0);
-  const rawHeight = Number(b.height ?? b.h ?? 0);
-  if (!Number.isFinite(rawX) || !Number.isFinite(rawY) || !Number.isFinite(rawWidth) || !Number.isFinite(rawHeight)
-      || rawWidth <= 0 || rawHeight <= 0) {
-    return null;
-  }
+  const rawX = b.x ?? b.left;
+  const rawY = b.y ?? b.top;
+  const rawWidth = b.width ?? b.w;
+  const rawHeight = b.height ?? b.h;
+  if (typeof rawX !== "number" || typeof rawY !== "number"
+      || typeof rawWidth !== "number" || typeof rawHeight !== "number"
+      || !Number.isFinite(rawX + rawWidth) || !Number.isFinite(rawY + rawHeight)
+      || rawWidth <= 0 || rawHeight <= 0) return null;
   const right = maxW !== null ? Math.min(maxW, rawX + rawWidth) : rawX + rawWidth;
   const bottom = maxH !== null ? Math.min(maxH, rawY + rawHeight) : rawY + rawHeight;
   const x = Math.max(0, rawX);
@@ -84,16 +83,15 @@ function clipMarkBounds(el, maxW, maxH) {
  */
 export function projectSetOfMarks(elements, dimensions = null) {
   if (!Array.isArray(elements)) return [];
-  const rawW = Number(dimensions?.width);
-  const rawH = Number(dimensions?.height);
-  const maxW = Number.isFinite(rawW) && rawW > 0 ? rawW : null;
-  const maxH = Number.isFinite(rawH) && rawH > 0 ? rawH : null;
+  const { width: maxW = null, height: maxH = null } = dimensions ?? {};
+  if ((maxW !== null && (!Number.isFinite(maxW) || maxW <= 0))
+      || (maxH !== null && (!Number.isFinite(maxH) || maxH <= 0))) return [];
   /** @type {SetOfMark[]} */
   const marks = [];
   let markId = 1;
   for (const item of elements) {
     const el = /** @type {MarkableElement | null} */ (item);
-    if (!el || typeof el !== "object" || el.visible === false) continue;
+    if (!el || typeof el !== "object" || el.visible === false || (el.tag === "input" && el.type === "hidden")) continue;
     const bounds = clipMarkBounds(el, maxW, maxH);
     if (!bounds) continue;
     const role = String(el.role || el.tag || "element");
@@ -108,7 +106,8 @@ export function projectSetOfMarks(elements, dimensions = null) {
       name,
       label,
       bounds,
-      center: { x: Math.round(bounds.x + bounds.width / 2), y: Math.round(bounds.y + bounds.height / 2) },
+      // The right/bottom edges are exclusive; rounding a thin clipped box can hit its neighbour.
+      center: { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 },
     });
     markId += 1;
   }
@@ -153,8 +152,8 @@ export function renderSetOfMarksSvg(marks, dimensions = {}) {
 
     const badgeW = Math.max(20, markId.length * 9 + 8);
     const badgeH = 18;
-    const badgeX = Math.max(0, x);
-    const badgeY = Math.max(0, y >= badgeH ? y - badgeH : y);
+    const badgeX = Math.max(0, Math.min(x, width - badgeW));
+    const badgeY = Math.max(0, Math.min(y >= badgeH ? y - badgeH : y, height - badgeH));
     elements.push(`<rect x="${badgeX}" y="${badgeY}" width="${badgeW}" height="${badgeH}" fill="${color}" rx="3"/>`);
     elements.push(`<text x="${badgeX + badgeW / 2}" y="${badgeY + 13}" fill="#ffffff" font-size="11" font-weight="bold" font-family="monospace" text-anchor="middle">${markId}</text>`);
   }
@@ -188,5 +187,5 @@ function escapeXml(value) {
  */
 function svgNumber(value) {
   const number = Number(value);
-  return Number.isFinite(number) ? Math.round(number * 100) / 100 : 0;
+  return Number.isFinite(number) ? number : 0;
 }

@@ -58,4 +58,20 @@ assert.throws(() => assertGitHubBacklogReady({
   },
 }), /#48[\s\S]*#51/, "backlog blocker diagnostics omitted issue or PR details");
 
+// Empty responses and an empty slurp are missing evidence, not empty pages.
+function inspectPages(issues, pulls) {
+  return assertGitHubBacklogReady({
+    branch: "fix/current", git: "git", gh: "gh",
+    run(command, args) {
+      const output = args.at(-1).startsWith("repos/{owner}/{repo}/issues?") ? issues : pulls;
+      return { status: 0, stdout: command === "git" ? "Closes #47" : output };
+    },
+  });
+}
+assert.deepEqual(inspectPages("[[]]", "[[]]").issues, []);
+for (const malformed of ["", "  ", "[]", '[[{"number":"47"}]]', "[[{}]]"]) {
+  assert.throws(() => inspectPages(malformed, "[[]]"), /open GitHub issues response/);
+  assert.throws(() => inspectPages("[[]]", malformed), /open GitHub pull requests response/);
+}
+
 console.log("GitHub backlog gate test ok");

@@ -30,11 +30,27 @@ expectThrow(() => requireSuccessfulCiRun([
 ], head), "is in_progress");
 expectThrow(() => requireSuccessfulCiRun([success], "invalid"), "release commit SHA is invalid");
 
+for (const newestFirst of [false, true]) {
+  const tied = candidate => newestFirst ? [candidate, success] : [success, candidate];
+  expectThrow(() => requireSuccessfulCiRun(tied({ ...success, databaseId: 102, status: "queued" }), head), "is queued");
+  expectThrow(() => requireSuccessfulCiRun(tied({ ...success, databaseId: 102, conclusion: "failure" }), head), "concluded failure");
+  expectThrow(() => requireSuccessfulCiRun(tied({ ...success, createdAt: undefined }), head), "invalid creation time");
+}
+const newer = { ...success, databaseId: 102, status: "queued", createdAt: "2026-07-12T10:00:00.500Z" };
+expectThrow(() => requireSuccessfulCiRun([success, newer], head), "is queued");
+
 await testWaitsFromMissingAndPendingToSuccess();
 await testNewestExactRunWinsWhileWaiting();
 await testTerminalFailureFailsImmediately();
 await testDeadlineExpiresWithoutExactRun();
 await testDeadlineExpiredBeforeFirstLoad();
+for (const finished of [10, 11]) {
+  let clock = 0;
+  await expectReject(() => waitForSuccessfulWorkflowRun(
+    async () => { clock = finished; return [success]; }, head, "CI",
+    { deadlineMs: 10, now: () => clock, wait: async () => { throw new Error("unexpected wait"); } },
+  ), "before the finite CI wait deadline");
+}
 
 console.log("release CI gate test ok");
 

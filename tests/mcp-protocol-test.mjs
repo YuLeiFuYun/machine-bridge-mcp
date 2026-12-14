@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { publicStatus } from "../src/local/jobs/projection.mjs";
 import { taskToolResult, taskViewForJob } from "../src/local/transport/stdio-task-projection.mjs";
 import { MCP_TASK_POLL_INTERVAL_MS, MCP_TASK_TTL_MS } from "../src/shared/mcp-task-contract.mjs";
 import { MCP_TEXT_PROJECTION_KEY } from "../src/shared/result-projection.mjs";
@@ -52,6 +53,22 @@ const requestMeta = {
     createdAt, lastUpdatedAt: updatedAt, ttlMs: MCP_TASK_TTL_MS, pollIntervalMs: MCP_TASK_POLL_INTERVAL_MS,
   });
   assert.deepEqual(taskViewForJob({ ...waiting, createdAt, updatedAt }, taskId), view);
+  assert.deepEqual(taskViewForJob(publicStatus(canonical), taskId), view);
+  const finishedAt = "2026-01-05T01:00:20Z";
+  for (const [fields, status, lastUpdate] of [
+    [{ status: "succeeded", updated_at: updatedAt, finished_at: finishedAt }, "completed", updatedAt],
+    [{ status: "cancelled", updated_at: updatedAt, finished_at: finishedAt }, "cancelled", updatedAt],
+    [{ status: "cancelled_before_start", finished_at: finishedAt }, "cancelled", finishedAt],
+    [{ status: "failed", finished_at: finishedAt, updated_at: "invalid" }, "completed", finishedAt],
+    [{ status: "running", started_at: finishedAt, updated_at: "2027" }, "working", finishedAt],
+    [{ status: "running" }, "working", createdAt],
+  ]) {
+    const projected = publicStatus({ created_at: createdAt, ...fields });
+    const task = taskViewForJob(projected, taskId);
+    assert.equal(task.status, status);
+    assert.equal(task.lastUpdatedAt, lastUpdate);
+    assert.deepEqual(taskViewForJob(projected, taskId), task, "polling must not refresh the recorded time");
+  }
   assert.equal(taskViewForJob({ ...waiting, createdAt }, taskId).lastUpdatedAt, createdAt);
   assert.equal(taskViewForJob({ ...canonical, updated_at: "bad-date" }, taskId).lastUpdatedAt, createdAt);
   for (const id of ["", null]) assert.throws(() => taskViewForJob(canonical, id), /missing its identifier/);

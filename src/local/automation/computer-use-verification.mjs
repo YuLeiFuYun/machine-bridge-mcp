@@ -1,7 +1,8 @@
 import { BridgeError, errorCode } from "../core/errors.mjs";
-import { clampInt, APPLICATION_OPERATION_REASON, applicationOperationReason } from "./computer-use-contracts.mjs";
-import { applicationMatchesSelector, normalizedWindowBounds, sanitizeApplicationPointCandidate, sanitizeVisualHit, staleSnapshot, browserObservationSemanticEpoch, normalizedPointCoordinate, validPointScreenshotQuality, positiveNativeViewport } from "./computer-use-geometry.mjs";
-import { applicationVerificationTarget } from "./computer-use-policies.mjs";
+import { TRUSTED_INPUT_QUARANTINE_REASON } from "./browser-commands.mjs";
+import { isUnknownOutcomeError, clampInt, APPLICATION_OPERATION_REASON, applicationOperationReason } from "./computer-use-contracts.mjs";
+import { applicationMatchesSelector, applicationOwnerWindowContinues, sanitizeApplicationPointCandidate, sanitizeVisualHit, staleSnapshot, browserObservationSemanticEpoch, normalizedPointCoordinate, validPointScreenshotQuality, positiveNativeViewport } from "./computer-use-geometry.mjs";
+import { completeBrowserFrameCoverage, applicationControlIdentityContinues, applicationVerificationTarget, browserWaitMatched, computerActRemainingTimeoutSeconds } from "./computer-use-policies.mjs";
 
 const BROWSER_POINT_ACTIONS = new Set(["click", "double_click", "hover", "drag", "scroll"]);
 
@@ -22,8 +23,12 @@ export function browserPostFocusQuery(target) {
   return String(value).trim().slice(0, 1000) || undefined;
 }
 
-export function findApplicationMatch(elements, selector, occurrence) {
+export function findApplicationMatch(elements, selector, occurrence, before = null) {
   const matches = elements.filter((element) => applicationMatchesSelector(element, selector));
+  if (before && matches.length) {
+    const previous = before.semantic.elements.filter((element) => applicationMatchesSelector(element, selector));
+    if (before.semantic.truncated ? matches.length > 1 : matches.length !== previous.length) return null;
+  }
   return matches[occurrence] || null;
 }
 
@@ -40,20 +45,14 @@ export function findPostApplicationTargetBinding(observation, privateState, targ
     const expectedSelector = JSON.stringify(target.selector || {});
     for (const [ref, binding] of bindings.entries()) {
       if (binding?.occurrence !== target.occurrence || JSON.stringify(binding?.selector || {}) !== expectedSelector) continue;
-      if (!applicationPostOwnerWindowContinues(target?.owner_window_bounds, binding?.owner_window_bounds)) return null;
+      if (!applicationOwnerWindowContinues(target?.owner_window_bounds, binding?.owner_window_bounds)) return null;
       const element = (observation.semantic?.elements || []).find((candidate) => candidate?.ref === ref) || null;
-      if (element) return { ref, element, binding };
+      if (applicationControlIdentityContinues(target.element, element)) {
+        return { ref, element, binding };
+      }
     }
   }
   return null;
-}
-
-function applicationPostOwnerWindowContinues(beforeBounds, afterBounds) {
-  const before = normalizedWindowBounds(beforeBounds);
-  const after = normalizedWindowBounds(afterBounds);
-  if (!before && !after) return true;
-  if (!before || !after) return false;
-  return ["x", "y", "width", "height"].every((key) => Math.abs(before[key] - after[key]) <= 1);
 }
 
 export function sanitizeDispatchResult(surface, value) {
@@ -144,30 +143,35 @@ export async function trySnapshotBoundBackendAction({ browser, observation, acti
     }, context);
     if (navigationWait !== "none") {
       try {
-        await browser.wait({
-          tab_id: observation.target.tab_id,
-          load_state: navigationWait,
-          timeout_seconds: clampInt(args.timeout_seconds, 30, 1, 60),
+        const remaining = computerActRemainingTimeoutSeconds(args.actionDeadline, args.timeout_seconds);
+        if (!remaining) throw new BridgeError("timeout", "post-dispatch wait budget expired");
+        const waited = await browser.wait({
+          tab_id: observation.target.tab_id, load_state: navigationWait, timeout_seconds: remaining,
         }, context);
+        if (!browserWaitMatched(waited, observation.target.tab_id)) throw new Error("missing post-dispatch wait evidence");
       } catch (error) {
         throw browserPostDispatchWaitUnknown(error);
       }
     }
-    return result;
+    // Keep handoff (even a missing response) distinct from permission to fall back.
+    return { result };
   } catch (error) {
+    if (isUnknownOutcomeError("browser", error)) throw error;
     const message = String(error?.message || error);
     if (message.includes("snapshot backend target changed before trusted input; observe again")
         || message.includes("snapshot_backend_target_changed_before_dispatch")) {
       throw staleSnapshot("browser semantic target changed before trusted input");
     }
-    if (message.includes("outcome is unknown")) throw error;
-    if (message.includes("trusted browser input may have been partially dispatched")) throw error;
+    const quarantined = error instanceof BridgeError && error.details?.reason === TRUSTED_INPUT_QUARANTINE_REASON
+      && error.details.side_effects_started === false;
+    if (!quarantined && message !== "snapshot backend trusted input unavailable before dispatch") throw error;
     if (inputMode === "trusted") throw backendTrustedUnavailable();
     return null;
   }
 }
 
 export function browserSnapshotDispatchError(error) {
+  if (isUnknownOutcomeError("browser", error)) return error;
   const message = String(error?.message || error);
   if (message.includes("snapshot ref identity changed before dispatch; observe again")
       || message.includes("snapshot_ref_identity_changed_before_dispatch")) {
@@ -359,6 +363,11 @@ export function browserSnapshotIdentity(element) {
 export function combineBrowserPostChecks(probe, diff, expectation, before, after, target, sameTargetIdentity) {
   let matched = probe.post_check_pending === true ? probe.wait_matched === true : probe.matched === true;
   const checks = [];
+  if (expectation.url_contains !== undefined) {
+    const ok = after.target.url.includes(expectation.url_contains);
+    matched = matched && ok;
+    checks.push({ condition: "url_contains", matched: ok, evidence_source: "browser_tab_state" });
+  }
   if (expectation.url_changed !== undefined) {
     const ok = diff?.url_changed === expectation.url_changed;
     matched = matched && ok;
@@ -407,7 +416,7 @@ export function combineBrowserPostChecks(probe, diff, expectation, before, after
 }
 
 export function browserExpectationNeedsPostObservation(expectation) {
-  return expectation?.url_changed !== undefined
+  return expectation?.url_contains !== undefined || expectation?.url_changed !== undefined
     || expectation?.semantic_change !== undefined
     || expectation?.visual_change !== undefined
     || Boolean(expectation?.target_state);
@@ -433,7 +442,7 @@ function browserPostTargetStateChecks(before, after, target, state, sameTargetId
     }];
   }
   const frame = (after.semantic?.frames || []).find((candidate) => candidate?.frame_id === target.frame_id) || null;
-  const complete = after.semantic?.frames_truncated === false && Boolean(frame) && frame.truncated === false;
+  const complete = completeBrowserFrameCoverage(after.semantic, frame);
   const element = (frame?.elements || []).find((candidate) => candidate?.ref === target.ref) || null;
   if (!element) {
     if (!complete) return [{
@@ -466,13 +475,14 @@ function browserTargetFrameEpochStatus(before, after, target) {
   const beforeFrame = (before.semantic?.frames || []).find((frame) => frame?.frame_id === target.frame_id) || null;
   const afterFrame = (after.semantic?.frames || []).find((frame) => frame?.frame_id === target.frame_id) || null;
   if (!beforeFrame) return "unknown";
-  if (!afterFrame) return after.semantic?.frames_truncated === true ? "unknown" : "changed";
+  if (!afterFrame) return after.semantic?.frames_truncated === false && after.semantic.frames?.length ? "changed" : "unknown";
   const beforeEpoch = typeof beforeFrame.document?.epoch === "string" ? beforeFrame.document.epoch : "";
   const afterEpoch = typeof afterFrame.document?.epoch === "string" ? afterFrame.document.epoch : "";
   const beforeUrl = typeof beforeFrame.document?.url === "string" ? beforeFrame.document.url : "";
   const afterUrl = typeof afterFrame.document?.url === "string" ? afterFrame.document.url : "";
   if (!beforeEpoch || !afterEpoch || !beforeUrl || !afterUrl) return "unknown";
-  return beforeEpoch === afterEpoch && beforeUrl === afterUrl ? "same" : "changed";
+  if (beforeEpoch !== afterEpoch) return "changed";
+  return beforeUrl === afterUrl ? "same" : "unknown";
 }
 
 function browserObservedTargetState(element, state) {
@@ -491,6 +501,9 @@ function applicationPostTargetCheck(condition, match, expected, field, coverageC
   if (!match && !coverageComplete) return {
     condition, matched: false, observed: null, inconclusive: true, reason: "post_target_coverage_incomplete",
   };
+  if (field && match && typeof match[field] !== "boolean") return {
+    condition, matched: false, observed: null, inconclusive: true, reason: "target_state_unavailable",
+  };
   const observed = field ? match?.[field] : Boolean(match);
   return { condition, matched: field ? Boolean(match) && observed === expected : observed === expected };
 }
@@ -502,7 +515,7 @@ function applicationVerificationEvidenceSource(condition) {
   return "application_accessibility";
 }
 
-export function verifyApplicationExpectation({ after, target, expectation, diff, processChanged, findTarget, valueProbe = null }) {
+export function verifyApplicationExpectation({ after, target, expectation, diff, processChanged, windowChanged, findTarget, valueProbe = null, inspection }) {
   const checks = [];
   if (processChanged === true) {
     checks.push({ condition: "process_identity", matched: false });
@@ -527,20 +540,17 @@ export function verifyApplicationExpectation({ after, target, expectation, diff,
   }
   const verificationTarget = applicationVerificationTarget(target);
   if (verificationTarget) {
-    const match = findTarget(verificationTarget);
-    const targetCoverageComplete = after.semantic?.truncated === false;
-    if (expectation.target_exists !== undefined) checks.push(applicationPostTargetCheck(
-      "target_exists", match, expectation.target_exists, null, targetCoverageComplete));
-    if (expectation.target_enabled !== undefined) checks.push(applicationPostTargetCheck(
-      "target_enabled", match, expectation.target_enabled, "enabled", targetCoverageComplete));
-    if (expectation.target_focused !== undefined) checks.push(applicationPostTargetCheck(
-      "target_focused", match, expectation.target_focused, "focused", targetCoverageComplete));
-    if (expectation.target_checked !== undefined) checks.push(applicationPostTargetCheck(
-      "target_checked", match, expectation.target_checked, "checked", targetCoverageComplete));
-    if (expectation.target_selected !== undefined) checks.push(applicationPostTargetCheck(
-      "target_selected", match, expectation.target_selected, "selected", targetCoverageComplete));
-    if (expectation.target_expanded !== undefined) checks.push(applicationPostTargetCheck(
-      "target_expanded", match, expectation.target_expanded, "expanded", targetCoverageComplete));
+    const match = windowChanged ? null : findTarget(verificationTarget);
+    const previous = verificationTarget.inspection;
+    const targetCoverageComplete = after.semantic?.truncated === false
+      && (!previous || (inspection?.max_depth >= previous.max_depth && (!previous.include_menus || inspection.include_menus)));
+    for (const field of ["exists", "enabled", "focused", "checked", "selected", "expanded"]) {
+      const condition = "target_" + field;
+      if (expectation[condition] === undefined) continue;
+      checks.push(windowChanged
+        ? { condition, matched: false, observed: null, inconclusive: true, reason: "owner_window_changed" }
+        : applicationPostTargetCheck(condition, match, expectation[condition], field === "exists" ? null : field, targetCoverageComplete));
+    }
     if (expectation.target_value_matches !== undefined) {
       const available = valueProbe?.available === true;
       checks.push({
@@ -571,6 +581,7 @@ export function classifyEffectStatus({ dispatchStatus, expectation, verification
   if (!expectation) return "unknown";
   if (verificationProbe.matched === true) return "confirmed";
   if (verificationProbe.inconclusive === true) return "unknown";
+  if (dispatchStatus === "completed" && verificationProbe.reason === "locate_not_found") return "not_observed";
   if (dispatchStatus === "unknown" || !postCapture) return "unknown";
   return "not_observed";
 }

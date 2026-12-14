@@ -23,6 +23,62 @@ for (const args of [{ allow_tab_switch: true }, { allow_tab_switch: false }, { t
 }
 assertIssue(validators.validate("browser_screenshot", { allow_tab_switch: "false" }), "/allow_tab_switch", "type");
 assertIssue(validators.validate("write_file", { path: "x", content: "y", expected_sha256: "secret-value" }), "/expected_sha256", "pattern");
+const observedRef = { surface: "browser", snapshot_id: "cu_fixture01" };
+const formField = { ref: "observed-1", action: "fill", value: "synthetic sample" };
+const locateButton = { role: "button", name: "Advanced options", state: "enabled" };
+const semanticObserveCases = [
+  [true, { locate: { role: "textbox", name: "城市", wait_ms: 500 } }],
+  [false, { locate: { wait_ms: 500 } }],
+  [false, { locate: { name: "*", wait_ms: 15_001 } }],
+  [true, { view: "full", include_values: true }],
+  [true, { view: "compact", locate: locateButton }],
+  [true, { view: "compact", locate: { ...locateButton, within_row: "May 2026" } }],
+  [false, { view: "compact", locate: { ...locateButton, within_row: "" } }],
+  [false, { locate: { ...locateButton, within_row: "x".repeat(161) } }],
+  [false, { locate: { ...locateButton, within_row: "May 2026", role: "link" } }],
+  [false, { locate: { ...locateButton, within_row: "May 2026", state: "unchecked" } }],
+  [false, { locate: { within_row: "May 2026" } }],
+  [false, { surface: "application", locate: { ...locateButton, within_row: "May 2026" } }],
+  [false, { include_screenshot: true, locate: { ...locateButton, within_row: "May 2026" } }],
+  [false, { include_values: true, locate: { ...locateButton, within_row: "May 2026" } }],
+  [false, { all_frames: false, locate: { ...locateButton, within_row: "May 2026" } }],
+  [false, { focus_query: "May", locate: { ...locateButton, within_row: "May 2026" } }],
+  [true, { view: "changes", since_snapshot_id: observedRef.snapshot_id }],
+  [false, { view: "changes" }],
+  [false, { view: "changes", since_snapshot_id: "fixture0000" }],
+  [false, { view: "changes", since_snapshot_id: observedRef.snapshot_id, locate: locateButton }],
+  [false, { since_snapshot_id: observedRef.snapshot_id }],
+  [false, { view: "compact", include_screenshot: true }],
+  [false, { view: "compact", set_of_marks: true }],
+  [false, { view: "compact", include_marks: true }],
+  [false, { view: "changes", since_snapshot_id: observedRef.snapshot_id, include_values: true }],
+];
+for (const [valid, args] of semanticObserveCases)
+  assert(validators.validate("computer_observe", { surface: "browser", ...args }).valid === valid, "semantic observation schema mismatch");
+const continuationCases = [
+  [true, { locate: locateButton }],
+  [false, { locate: { ...locateButton, within_row: "May 2026" } }],
+  [false, { locate: { ...locateButton, wait_ms: 500 } }],
+  [false, { locate: { state: "visible" } }],
+  [false, { locate: locateButton, url_changed: true }],
+];
+for (const [valid, expect] of continuationCases)
+  assert(validators.validate("computer_act", {
+    ...observedRef, action: "click", target: { ref: formField.ref }, expect,
+  }).valid === valid, "semantic continuation schema mismatch");
+assert(validators.validate("computer_act", { ...observedRef, action: "form", fields: [formField] }).valid);
+assert(validators.validate("computer_act", { ...observedRef, action: "click", target: { ref: formField.ref } }).valid);
+for (const args of [
+  { ...observedRef, action: "form" },
+  { ...observedRef, action: "form", fields: [{ ref: "observed-1", action: "fill" }] },
+  { ...observedRef, action: "form", fields: [formField], post_screenshot: "always" },
+  { ...observedRef, action: "form", fields: [{ ...formField, action: "submit" }] },
+  { ...observedRef, action: "form", fields: [{ ...formField, action: "check" }] },
+  { ...observedRef, action: "form", fields: [formField], key: "Enter" },
+  { ...observedRef, action: "form", fields: [formField], surface: "application" },
+  { ...observedRef, action: "click", fields: [formField] },
+]) assert(!validators.validate("computer_act", args).valid, "form schema accepted unsupported mutation arguments");
+
 const oversizedGitPath = "x".repeat(32769);
 for (const name of ["git_status", "git_diff", "git_log", "git_show", "git_commit"]) {
   const args = name === "git_commit" ? { path: oversizedGitPath, message: "fix: bounded" } : { path: oversizedGitPath };

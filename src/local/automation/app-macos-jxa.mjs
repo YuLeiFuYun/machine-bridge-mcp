@@ -104,7 +104,12 @@ function describe(element, index, includeValues, includeGeometry) {
   }
   if (includeGeometry) item.screen_box = screenBox(element);
   const identity = [item.role, item.subrole, item.name, item.title, item.description, item.identifier].join(' ').toLowerCase();
-  item.sensitive = item.role === 'AXSecureTextField' || /(?:password|passwd|secret|token|api[-_ ]?key|otp|one[-_ ]?time|verification|cvc|cvv|security[-_ ]?code|card[-_ ]?number)/.test(identity);
+  item.sensitive = item.role === 'AXSecureTextField' || item.subrole === 'AXSecureTextField'
+    || /(?:password|passwd|secret|token|api[-_ ]?key|otp|one[-_ ]?time|verification|cvc|cvv|security[-_ ]?code|card[-_ ]?number|密码|密钥|验证码|银行卡)/.test(identity);
+  if (item.role === 'AXTextField' || item.role === 'AXTextArea') {
+    item.sensitive = item.sensitive || booleanState(safe(() => element.attributes.byName('AXProtectedContent').value(), null)) === true;
+    item.editable = item.sensitive ? false : booleanState(safe(() => element.attributes.byName('AXValue').settable(), null));
+  }
   if (includeValues && !item.sensitive) item.value = scalar(safe(() => element.value(), null));
   return item;
 }
@@ -158,18 +163,16 @@ function cgWindowCandidate(info, pid) {
 function cgWindowsForProcess(pid) {
   const raw = $.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly, $.kCGNullWindowID);
   if (!raw) return [];
-  try {
-    const count = Math.min(4096, Number($.CFArrayGetCount(raw)) || 0);
-    const candidates = [];
-    for (let index = 0; index < count; index += 1) {
-      const info = ObjC.castRefToObject($.CFArrayGetValueAtIndex(raw, index));
-      const candidate = cgWindowCandidate(info, pid);
-      if (candidate) candidates.push(candidate);
-    }
-    return candidates;
-  } finally {
-    $.CFRelease(raw);
+  // The JXA bridge owns this window list. Releasing it manually crashes macOS 27.3.
+  const windows = ObjC.castRefToObject(raw);
+  if (!windows) return [];
+  const count = Math.min(4096, Number(windows.count) || 0);
+  const candidates = [];
+  for (let index = 0; index < count; index += 1) {
+    const candidate = cgWindowCandidate(windows.objectAtIndex(index), pid);
+    if (candidate) candidates.push(candidate);
   }
+  return candidates;
 }
 function nearNumber(a, b, tolerance) {
   return typeof a === 'number' && Number.isFinite(a)
@@ -183,7 +186,8 @@ function childrenOf(element) { return safe(() => element.uiElements(), []); }
 function flatten(root, maxDepth, maxElements, includeValues, includeMenus, includeGeometry) {
   const output = [];
   const elements = [];
-  const stack = [{ element: root, depth: 0, windowBox: null }];
+  const windows = [];
+  const stack = [{ element: root, depth: 0, window: null, windowBox: null }];
   let truncated = false;
   while (stack.length && output.length < maxElements) {
     const current = stack.pop();
@@ -191,7 +195,9 @@ function flatten(root, maxDepth, maxElements, includeValues, includeMenus, inclu
     for (let i = children.length - 1; i >= 0; i--) {
       const child = children[i];
       const item = describe(child, output.length, includeValues, includeGeometry);
-      const ownerWindowBox = item.role === 'AXWindow' ? screenBox(child) : current.windowBox;
+      const ownerWindow = item.role === 'AXWindow' ? child : current.window;
+      const ownerWindowBox = item.role === 'AXWindow' ? item.screen_box : current.windowBox;
+      windows.push(ownerWindow);
       if (includeGeometry) item.window_screen_box = ownerWindowBox;
       elements.push(child);
       output.push(item);
@@ -203,14 +209,30 @@ function flatten(root, maxDepth, maxElements, includeValues, includeMenus, inclu
       }
       if (visitChildren) {
         if (current.depth + 1 < maxDepth) {
-          stack.push({ element: child, depth: current.depth + 1, windowBox: ownerWindowBox });
+          stack.push({ element: child, depth: current.depth + 1, window: ownerWindow, windowBox: ownerWindowBox });
         } else if (childrenOf(child).length > 0) {
           truncated = true;
         }
       }
     }
   }
-  return { output, elements, truncated: truncated || stack.length > 0 };
+  return { output, elements, windows, truncated: truncated || stack.length > 0 };
+}
+// A System Events specifier may resolve to a different child after a long AX walk.
+function sameBoundWindow(payload, process, processId) {
+  const front = frontWindowForProcess(process);
+  if (!front || !sameWindowBounds(front.bounds, payload.expectedWindowBounds)) return false;
+  const windows = cgWindowsForProcess(processId).filter((candidate) => sameWindowBounds(candidate.bounds, payload.expectedWindowBounds));
+  return windows.length === 1 && windows[0].window_id === payload.expectedWindowId;
+}
+function currentTarget(flattened, chosen, payload) {
+  const prior = flattened.output[chosen];
+  const live = describe(flattened.elements[chosen], chosen, false, Boolean(payload.expectedElementBounds));
+  for (const key of ['role','subrole','name','title','description','identifier','sensitive']) {
+    if (live[key] !== prior[key]) throw new Error('application target identity changed before dispatch');
+  }
+  if (payload.expectedWindowBounds) live.window_screen_box = screenBox(flattened.windows[chosen]);
+  return live;
 }
 function matches(item, selector) {
   for (const key of ['role','subrole','name','title','description','identifier']) {
@@ -218,6 +240,64 @@ function matches(item, selector) {
     if (typeof selector[key] !== 'string' || typeof item[key] !== 'string' || item[key].toLowerCase() !== selector[key].toLowerCase()) return false;
   }
   return true;
+}
+// A form write never activates or types. Read back the same named AX control,
+// not a child index or a new matching window. Only booleans leave this helper.
+function computerFormField(payload, process, processId, processInstance, processGeneration) {
+  const flattened = flatten(process, payload.maxDepth, payload.maxElements, false, false, true);
+  const ids = flattened.output.filter((item) => item.identifier === payload.selector.identifier);
+  const text = payload.operation === 'verify_value' || payload.action === 'set_value';
+  const invalid = () => { throw new Error('application form target unavailable'); };
+  if (flattened.truncated || ids.length !== 1 || !payload.selector.identifier || payload.selector.index !== undefined
+      || processId !== payload.expectedProcessId || !processGeneration || processGeneration !== payload.expectedProcessGeneration
+      || !matches(ids[0], payload.selector) || ids[0].enabled !== true || ids[0].sensitive !== false) invalid();
+  const chosen = ids[0].index;
+  const element = flattened.elements[chosen];
+  const current = () => {
+    if (!sameBoundWindow(payload, process, processId)) invalid();
+    const live = currentTarget(flattened, chosen, payload);
+    if (live.enabled !== true || live.sensitive !== false || live.role !== payload.selector.role
+        || live.focused !== ids[0].focused || !sameWindowBounds(live.window_screen_box, payload.expectedWindowBounds)
+        || !sameWindowBounds(live.screen_box, payload.expectedElementBounds)
+        || booleanState(safe(() => element.attributes.byName('AXProtectedContent').value(), null)) === true
+        || applicationProcessId(process) !== processId) invalid();
+    if (text) {
+      if ((live.role !== 'AXTextField' && live.role !== 'AXTextArea') || live.editable !== true
+          || typeof payload.value !== 'string') invalid();
+    } else if ((payload.action !== 'check' && payload.action !== 'uncheck') || typeof live.checked !== 'boolean'
+        || (live.role !== 'AXCheckBox' && !(payload.action === 'check' && live.role === 'AXRadioButton'))) invalid();
+    assertProcessInstance(processInstance, processId, processGeneration);
+    return live;
+  };
+  const before = current();
+  if (payload.operation === 'act' && text) {
+    mutationStarted = true;
+    element.value = payload.value;
+    assertProcessInstance(processInstance, processId, processGeneration);
+    return { ok: true };
+  }
+  const wanted = text ? payload.value : payload.action === 'check';
+  const already = before.checked === wanted;
+  if (!text && !already) {
+    const press = safe(() => element.actions.byName('AXPress'), null);
+    if (!press || !safe(() => press.exists(), false) || current().checked !== before.checked) invalid();
+    mutationStarted = true;
+    press.perform();
+  }
+  const compare = () => {
+    const live = current();
+    const actual = text ? safe(() => element.value(), null) : live.checked;
+    if (typeof actual !== typeof wanted) invalid();
+    assertProcessInstance(processInstance, processId, processGeneration);
+    return actual === wanted;
+  };
+  const first = compare();
+  $.NSThread.sleepForTimeInterval(0.15);
+  const last = compare();
+  const proof = { supported: true, matched: first && last, stable: first && last };
+  if (text) return proof;
+  return { ok: true, checked_before: before.checked, checked_after: last ? wanted : !wanted,
+    no_input_required: already, form_evidence: proof };
 }
 let mutationStarted = false;
 function main() {
@@ -257,6 +337,10 @@ function main() {
     if (processGeneration) result.process_generation = processGeneration;
     return result;
   }
+  if (payload.computerForm === true) {
+    try { return computerFormField(payload, process, processId, processInstance, processGeneration); }
+    catch (_) { throw new Error('application form target unavailable'); }
+  }
   if (payload.operation === 'verify_value') {
     const requireGeometry = Boolean(payload.expectedWindowBounds || payload.expectedElementBounds);
     const flattened = flatten(process, payload.maxDepth, payload.maxElements, false, payload.includeMenus === true, requireGeometry);
@@ -264,8 +348,9 @@ function main() {
     for (let i = 0; i < flattened.output.length; i++) if (matches(flattened.output[i], payload.selector)) matchesList.push(i);
     const chosen = payload.selector.index !== undefined ? matchesList[payload.selector.index] : matchesList[0];
     if (chosen === undefined || chosen < 0 || chosen >= flattened.elements.length) throw new Error('no UI element matched selector during value verification');
-    const chosenItem = flattened.output[chosen];
-    if (payload.expectedWindowBounds && !sameWindowBounds(chosenItem.window_screen_box, payload.expectedWindowBounds)) {
+    const chosenItem = currentTarget(flattened, chosen, payload);
+    if ((payload.expectedWindowBounds && !sameWindowBounds(chosenItem.window_screen_box, payload.expectedWindowBounds))
+        || (payload.expectedWindowId && !sameBoundWindow(payload, process, processId))) {
       throw new Error('application verification target window changed after post observation');
     }
     if (payload.expectedElementBounds && !sameWindowBounds(chosenItem.screen_box, payload.expectedElementBounds)) {
@@ -274,6 +359,9 @@ function main() {
     assertProcessInstance(processInstance, processId, processGeneration);
     if (chosenItem.sensitive === true) return { supported: false, matched: false, matched_count: matchesList.length, selected_index: chosen, reason: 'sensitive_target' };
     const actual = safe(() => flattened.elements[chosen].value(), null);
+    if (payload.expectedWindowId && !sameBoundWindow(payload, process, processId)) {
+      throw new Error('application verification target window changed after post observation');
+    }
     assertProcessInstance(processInstance, processId, processGeneration);
     if (typeof actual !== 'string') return { supported: false, matched: false, matched_count: matchesList.length, selected_index: chosen, reason: 'value_type_unavailable' };
     if (typeof payload.value !== 'string') throw new Error('application verification value is invalid');
@@ -292,7 +380,7 @@ function main() {
   for (let i = 0; i < flattened.output.length; i++) if (matches(flattened.output[i], payload.selector)) matchesList.push(i);
   const chosen = payload.selector.index !== undefined ? matchesList[payload.selector.index] : matchesList[0];
   if (chosen === undefined || chosen < 0 || chosen >= flattened.elements.length) throw new Error('no UI element matched selector');
-  const chosenItem = flattened.output[chosen];
+  const chosenItem = currentTarget(flattened, chosen, payload);
   if (payload.expectedWindowBounds && !sameWindowBounds(chosenItem.window_screen_box, payload.expectedWindowBounds)) {
     throw new Error('application target window changed before dispatch');
   }
@@ -300,7 +388,15 @@ function main() {
     throw new Error('application target geometry changed before dispatch');
   }
   const element = flattened.elements[chosen];
+  if (chosenItem.enabled === false || (flattened.output[chosen].enabled === true && chosenItem.enabled !== true)) {
+    throw new Error('application target is disabled or unavailable before dispatch');
+  }
+  if (applicationProcessId(process) !== processId) throw new Error('application process changed before operation');
   assertProcessInstance(processInstance, processId, processGeneration);
+  const assertDispatch = () => {
+    if (payload.expectedWindowId && !sameBoundWindow(payload, process, processId)) throw new Error('application target window changed before dispatch');
+    assertProcessInstance(processInstance, processId, processGeneration);
+  };
   if (payload.action === 'check' || payload.action === 'uncheck') {
     const desired = payload.action === 'check';
     const role = typeof chosenItem.role === 'string' ? chosenItem.role : '';
@@ -312,12 +408,12 @@ function main() {
     if (typeof chosenItem.checked !== 'boolean') throw new Error('application target checked state is unavailable before dispatch');
     const checkedBefore = chosenItem.checked;
     if (checkedBefore === desired) {
-      assertProcessInstance(processInstance, processId, processGeneration);
+      assertDispatch();
       return { ok: true, matched: matchesList.length, selected_index: chosen, no_input_required: true, checked_before: checkedBefore, checked_after: checkedBefore, element: describe(element, chosen, false, false) };
     }
     const press = safe(() => element.actions.byName('AXPress'), null);
     if (!press || !safe(() => press.exists(), false)) throw new Error('application target does not expose AXPress before checked-state dispatch');
-    assertProcessInstance(processInstance, processId, processGeneration);
+    assertDispatch();
     try { mutationStarted = true; press.perform(); }
     catch (_) { throw new Error('application checked-state input may have been partially dispatched; the action outcome is unknown. Inspect the application before retrying.'); }
     const after = describe(element, chosen, false, false);
@@ -326,7 +422,7 @@ function main() {
   }
   if (payload.action === 'click' || payload.action === 'press') {
     const action = safe(() => element.actions.byName('AXPress'), null);
-    assertProcessInstance(processInstance, processId, processGeneration);
+    assertDispatch();
     try {
       mutationStarted = true;
       if (action && safe(() => action.exists(), false)) action.perform();
@@ -336,11 +432,11 @@ function main() {
     }
   } else if (payload.action === 'set_value') {
     if (payload.value === null) throw new Error('set_value requires value or value_resource');
-    assertProcessInstance(processInstance, processId, processGeneration);
+    assertDispatch();
     try { mutationStarted = true; element.value = payload.value; }
     catch (_) { throw new Error('application value input may have been partially dispatched; the action outcome is unknown. Inspect the application before retrying.'); }
   } else if (payload.action === 'focus') {
-    assertProcessInstance(processInstance, processId, processGeneration);
+    assertDispatch();
     try { mutationStarted = true; element.focused = true; }
     catch (_) { throw new Error('application Accessibility input may have been partially dispatched; the action outcome is unknown. Inspect the application before retrying.'); }
   } else {

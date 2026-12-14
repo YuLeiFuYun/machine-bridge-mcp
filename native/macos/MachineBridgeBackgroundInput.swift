@@ -430,9 +430,42 @@ private func keyboardFailure(dispatchStarted: Bool, error: String) -> Response {
              input_transport: "public-cgevent-pid")
 }
 
+private enum KeyboardWindowBinding {
+    case unbound
+    case window(UInt32, CGRect)
+
+    init?(_ request: Request) {
+        if request.window_id == nil, request.window_x == nil, request.window_y == nil,
+           request.window_width == nil, request.window_height == nil {
+            self = .unbound
+            return
+        }
+        guard let id = request.window_id, id > 0,
+              let x = request.window_x, x.isFinite, let y = request.window_y, y.isFinite,
+              let width = request.window_width, width.isFinite, width > 0,
+              let height = request.window_height, height.isFinite, height > 0 else { return nil }
+        self = .window(id, CGRect(x: x, y: y, width: width, height: height))
+    }
+
+    func stillMatches(pid: pid_t, application: NSRunningApplication) -> Bool {
+        switch self {
+        case .unbound:
+            return processInstanceStillMatches(pid: pid, application: application)
+        case .window(let id, let bounds):
+            return frontWindowStillMatches(pid: pid, application: application, windowId: id, expected: bounds)
+        }
+    }
+
+    var changedError: String {
+        if case .unbound = self { return "process_generation_changed_before_dispatch" }
+        return "front_window_changed_before_dispatch"
+    }
+}
+
 private func unicodeKeystroke(_ request: Request) -> Response {
     guard let rawPid = request.pid, rawPid > 0,
           let processGeneration = request.process_generation,
+          let windowBinding = KeyboardWindowBinding(request),
           let text = request.text, !text.isEmpty, !text.contains("\0") else {
         return keyboardFailure(dispatchStarted: false, error: "invalid_request_before_dispatch")
     }
@@ -454,7 +487,7 @@ private func unicodeKeystroke(_ request: Request) -> Response {
            units[end] >= 0xDC00, units[end] <= 0xDFFF {
             end -= 1
         }
-        guard end > start, processInstanceStillMatches(pid: pid, application: application),
+        guard end > start,
               let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true),
               let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false) else {
             return keyboardFailure(dispatchStarted: dispatchStarted, error: "input_unavailable_before_dispatch")
@@ -465,10 +498,13 @@ private func unicodeKeystroke(_ request: Request) -> Response {
             down.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: base)
             up.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: base)
         }
+        guard windowBinding.stillMatches(pid: pid, application: application) else {
+            return keyboardFailure(dispatchStarted: dispatchStarted, error: windowBinding.changedError)
+        }
         down.postToPid(pid)
         dispatchStarted = true
         usleep(5_000)
-        guard processInstanceStillMatches(pid: pid, application: application) else {
+        guard windowBinding.stillMatches(pid: pid, application: application) else {
             return keyboardFailure(dispatchStarted: true, error: "dispatch_outcome_unknown")
         }
         up.postToPid(pid)
@@ -495,6 +531,7 @@ private func specialKeySpec(_ value: String) -> (keyCode: CGKeyCode, shifted: Bo
 private func specialKeyPress(_ request: Request) -> Response {
     guard let rawPid = request.pid, rawPid > 0,
           let processGeneration = request.process_generation,
+          let windowBinding = KeyboardWindowBinding(request),
           let key = request.key, let spec = specialKeySpec(key) else {
         return keyboardFailure(dispatchStarted: false, error: "invalid_request_before_dispatch")
     }
@@ -502,8 +539,7 @@ private func specialKeyPress(_ request: Request) -> Response {
     guard let application = runningApplication(pid: pid, expectedGeneration: processGeneration) else {
         return keyboardFailure(dispatchStarted: false, error: "process_generation_changed_before_dispatch")
     }
-    guard processInstanceStillMatches(pid: pid, application: application),
-          let down = CGEvent(keyboardEventSource: nil, virtualKey: spec.keyCode, keyDown: true),
+    guard let down = CGEvent(keyboardEventSource: nil, virtualKey: spec.keyCode, keyDown: true),
           let up = CGEvent(keyboardEventSource: nil, virtualKey: spec.keyCode, keyDown: false) else {
         return keyboardFailure(dispatchStarted: false, error: "input_unavailable_before_dispatch")
     }
@@ -511,9 +547,12 @@ private func specialKeyPress(_ request: Request) -> Response {
         down.flags = .maskShift
         up.flags = .maskShift
     }
+    guard windowBinding.stillMatches(pid: pid, application: application) else {
+        return keyboardFailure(dispatchStarted: false, error: windowBinding.changedError)
+    }
     down.postToPid(pid)
     usleep(5_000)
-    guard processInstanceStillMatches(pid: pid, application: application) else {
+    guard windowBinding.stillMatches(pid: pid, application: application) else {
         return keyboardFailure(dispatchStarted: true, error: "dispatch_outcome_unknown")
     }
     up.postToPid(pid)

@@ -958,7 +958,7 @@ Perform a structured macOS Accessibility action on a matched UI element. check/u
 
 **Observe computer surface**
 
-Capture a browser or desktop snapshot and use its exact snapshot_id with computer_act. Browser mode combines executable DOM refs, Chromium Accessibility, layout and navigation evidence. Request include_marks=true for numbered targets and an SVG overlay. timeout_seconds covers the entire observation; cancelled observations do not publish actionable snapshots.
+Observe one browser or app surface. Use the returned snapshot ID and refs for input. Full includes optional screenshot and marks; compact returns bounded controls; changes compares an unconsumed same-scope snapshot. Locator suggestions never authorize input.
 
 | Contract field | Value |
 |---|---|
@@ -996,7 +996,7 @@ Capture a browser or desktop snapshot and use its exact snapshot_id with compute
     "include_screenshot": {
       "type": "boolean",
       "default": true,
-      "description": "Include a browser viewport screenshot or, for macOS application observations, a best-effort target-window screenshot. Application screenshot failure does not discard Accessibility state."
+      "description": "Include viewport or window image in full view. Missing macOS capture does not discard AX state."
     },
     "screenshot_format": {
       "type": "string",
@@ -1023,26 +1023,26 @@ Capture a browser or desktop snapshot and use its exact snapshot_id with compute
       "minimum": 1,
       "maximum": 2000,
       "default": 600,
-      "description": "Browser only. Maximum Chromium Accessibility nodes retained after salience ranking."
+      "description": "Browser AX node limit after ranking."
     },
     "max_frames": {
       "type": "integer",
       "minimum": 1,
       "maximum": 64,
       "default": 32,
-      "description": "Browser only. Maximum CDP frame documents considered for the Accessibility snapshot."
+      "description": "Browser frame limit."
     },
     "ax_depth": {
       "type": "integer",
       "minimum": 1,
       "maximum": 16,
       "default": 12,
-      "description": "Browser only. Maximum Chromium Accessibility tree depth requested per frame."
+      "description": "Browser AX depth per frame."
     },
     "focus_query": {
       "type": "string",
       "maxLength": 1000,
-      "description": "Optional task/target hint used only to rank bounded browser DOM/Chromium Accessibility or macOS application Accessibility observations; it never becomes a selector or action. Observation metadata reports whether the bounded scan matched the query and whether absence was searched exhaustively."
+      "description": "Read-only relevance hint. Results report whether absence was searched exhaustively."
     },
     "max_depth": {
       "type": "integer",
@@ -1063,7 +1063,7 @@ Capture a browser or desktop snapshot and use its exact snapshot_id with compute
     "all_frames": {
       "type": "boolean",
       "default": true,
-      "description": "Browser only. Inspect accessible frames within the aggregate element budget."
+      "description": "Inspect accessible frames within one element budget."
     },
     "timeout_seconds": {
       "type": "integer",
@@ -1074,16 +1074,220 @@ Capture a browser or desktop snapshot and use its exact snapshot_id with compute
     "set_of_marks": {
       "type": "boolean",
       "default": false,
-      "description": "Compatibility alias for include_marks; adds numbered Set-of-Marks bounding boxes and an optional SVG overlay."
+      "description": "Alias for include_marks."
     },
     "include_marks": {
       "type": "boolean",
       "default": false,
-      "description": "Add numbered Set-of-Marks visual bounds and an optional SVG overlay (browser and application surfaces)."
+      "description": "Include numbered bounds and optional SVG in full view."
+    },
+    "view": {
+      "type": "string",
+      "enum": [
+        "full",
+        "compact",
+        "changes"
+      ],
+      "default": "full",
+      "description": "Full includes the tree. Compact lists controls; changes compares an earlier same-scope snapshot. Neither semantic view includes media or values."
+    },
+    "since_snapshot_id": {
+      "type": "string",
+      "minLength": 11,
+      "maxLength": 83,
+      "pattern": "^cu_[A-Za-z0-9_-]{8,80}$",
+      "description": "Required for changes. Prior unconsumed same-scope observation."
+    },
+    "locate": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Read-only exact role/name locator with optional wait; suggestions are not input evidence.",
+      "anyOf": [
+        {
+          "required": [
+            "role"
+          ]
+        },
+        {
+          "required": [
+            "name"
+          ]
+        }
+      ],
+      "properties": {
+        "role": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "visible",
+            "enabled",
+            "disabled",
+            "editable",
+            "focused",
+            "checked",
+            "unchecked",
+            "selected",
+            "expanded",
+            "collapsed"
+          ]
+        },
+        "wait_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 15000,
+          "default": 0
+        },
+        "within_row": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Exact visible HTML row header in a browser table. A unique native button is usable only with an explicit DOM click."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "within_row"
+            ]
+          },
+          "then": {
+            "properties": {
+              "role": {
+                "const": "button"
+              },
+              "state": {
+                "enum": [
+                  "visible",
+                  "enabled"
+                ]
+              }
+            }
+          }
+        }
+      ]
     }
   },
   "required": [
     "surface"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "view"
+        ],
+        "properties": {
+          "view": {
+            "const": "changes"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "since_snapshot_id"
+        ],
+        "not": {
+          "required": [
+            "locate"
+          ]
+        }
+      },
+      "else": {
+        "not": {
+          "required": [
+            "since_snapshot_id"
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "view"
+        ],
+        "properties": {
+          "view": {
+            "enum": [
+              "compact",
+              "changes"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "include_screenshot": {
+            "const": false
+          },
+          "include_values": {
+            "const": false
+          },
+          "include_marks": {
+            "const": false
+          },
+          "set_of_marks": {
+            "const": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "locate"
+        ],
+        "properties": {
+          "locate": {
+            "required": [
+              "within_row"
+            ]
+          }
+        }
+      },
+      "then": {
+        "not": {
+          "required": [
+            "focus_query"
+          ]
+        },
+        "properties": {
+          "surface": {
+            "const": "browser"
+          },
+          "all_frames": {
+            "const": true
+          },
+          "view": {
+            "enum": [
+              "full",
+              "compact"
+            ]
+          },
+          "include_screenshot": {
+            "const": false
+          },
+          "include_values": {
+            "const": false
+          },
+          "include_marks": {
+            "const": false
+          },
+          "set_of_marks": {
+            "const": false
+          }
+        }
+      }
+    }
   ]
 }
 ```
@@ -1119,8 +1323,29 @@ Capture a browser or desktop snapshot and use its exact snapshot_id with compute
     "semantic": {
       "type": "object"
     },
+    "set_of_marks_omitted_reason": {
+      "type": "string"
+    },
     "set_of_marks": {
       "type": "array"
+    },
+    "set_of_marks_svg": {
+      "type": "string"
+    },
+    "locate": {
+      "type": "object"
+    },
+    "view": {
+      "type": "string"
+    },
+    "controls": {
+      "type": "array"
+    },
+    "coverage": {
+      "type": "object"
+    },
+    "changes": {
+      "type": "object"
     }
   },
   "required": [
@@ -1134,7 +1359,7 @@ Capture a browser or desktop snapshot and use its exact snapshot_id with compute
 
 **Act on computer snapshot**
 
-Dispatch one action bound to a computer_observe snapshot, then observe and verify within a single timeout_seconds budget. Use semantic refs or normalized_viewport coordinates from that exact snapshot. Browser drag requires two refs or two points; browser navigation rechecks the tab, document and history slot. Application drag and scroll require the opt-in native pixel backend and same-window screenshot coordinates. Stale targets or unavailable evidence fail before dispatch. Distinguish dispatch_status from effect_status and inspect unknown outcomes before retrying. Check verification.post_checks[].evidence_source for state versus screenshot evidence. Defaults: compact post-observation and post_screenshot=auto. Request post_observation_detail=full only when needed.
+Use an exact snapshot for one explicit action. Distinguish dispatch from verified effect; never replay uncertainty. An exact next-target locator waits without acting. For staged form edits, preview by default; explicit apply edits at most six non-sensitive same-scope fields, verifies each and never submits.
 
 | Contract field | Value |
 |---|---|
@@ -1164,7 +1389,7 @@ Dispatch one action bound to a computer_observe snapshot, then observe and verif
     },
     "action": {
       "type": "string",
-      "description": "Surface action. For application refs, check/uncheck are idempotent desired-state actions verified by post-observation checked state; their required target state cannot be weakened by expect. Application key_press is ref-only and sends one layout-independent special key, optionally Shift-modified, through PID-scoped CoreGraphics without activating the app.",
+      "description": "App check/uncheck require verified post-state; key_press sends one PID-scoped special key without activation.",
       "enum": [
         "navigate",
         "reload",
@@ -1187,7 +1412,8 @@ Dispatch one action bound to a computer_observe snapshot, then observe and verif
         "activate",
         "set_value",
         "keystroke",
-        "key_press"
+        "key_press",
+        "form"
       ]
     },
     "target": {
@@ -1243,7 +1469,7 @@ Dispatch one action bound to a computer_observe snapshot, then observe and verif
           ]
         }
       ],
-      "description": "Snapshot-bound semantic ref; a normalized point is also allowed for browser click/double-click/hover/drag/scroll against the exact navigation-coherent CDP screenshot, and for macOS application click/double-click/drag/scroll against the exact window screenshot. Application click point delivery may prefer one unique addressable Accessibility control under the point. Application double_click is deliberately point-only and always uses one snapshot-bound native pixel settlement; it is never approximated by repeated AXPress. Arbitrary/custom-drawn single-click pixels plus all application double-click, drag, and scroll points require the snapshot's opt-in native pixel backend. For drag this is the source endpoint; for scroll this is the wheel anchor. Omit only for targetless actions."
+      "description": "Current semantic ref or an allowed point from the exact screenshot. App double-click is point-only. App pixel-only clicks, double-click, drag and scroll require the opt-in native pixel backend. Omit only for targetless actions."
     },
     "destination": {
       "oneOf": [
@@ -1298,21 +1524,21 @@ Dispatch one action bound to a computer_observe snapshot, then observe and verif
           ]
         }
       ],
-      "description": "Drag destination from the same computer snapshot. Browser drag requires ref-to-ref or normalized-point-to-point evidence; mixed evidence types are rejected. macOS application drag currently requires normalized point source and destination from the same window screenshot and the snapshot-bound native pixel backend."
+      "description": "Drag destination. Same snapshot and evidence type as the source. App drag requires two native window points."
     },
     "delta_x": {
       "type": "number",
       "minimum": -10000,
       "maximum": 10000,
       "default": 0,
-      "description": "Browser or macOS application scroll only. Horizontal trusted wheel delta in logical pixels; positive values scroll right. At least one of delta_x or delta_y must be non-zero."
+      "description": "Scroll horizontally in logical pixels; positive is right. At least one axis must be nonzero."
     },
     "delta_y": {
       "type": "number",
       "minimum": -10000,
       "maximum": 10000,
       "default": 0,
-      "description": "Browser or macOS application scroll only. Vertical trusted wheel delta in logical pixels; positive values scroll down. At least one of delta_x or delta_y must be non-zero."
+      "description": "Scroll vertically in logical pixels; positive is down. At least one axis must be nonzero."
     },
     "url": {
       "type": "string",
@@ -1330,7 +1556,7 @@ Dispatch one action bound to a computer_observe snapshot, then observe and verif
     "key": {
       "type": "string",
       "maxLength": 100,
-      "description": "Browser press key, or application key_press special key. Application supports Enter, Tab, Escape, Backspace, Delete, ArrowLeft, ArrowUp, ArrowRight, ArrowDown, Home, End, PageUp, PageDown, Space, with optional Shift+."
+      "description": "Browser press key. App key_press: Enter, Tab, Escape, Backspace, Delete, arrows, Home, End, PageUp, PageDown or Space; optional Shift."
     },
     "wait_for": {
       "type": "string",
@@ -1368,7 +1594,7 @@ Dispatch one action bound to a computer_observe snapshot, then observe and verif
       "minimum": 1,
       "maximum": 60,
       "default": 5,
-      "description": "Bounded effect-verification window. Browser conditions use the browser wait backend; application expectations may retry at most nine read-only post-action observations with bounded backoff, and each retry capture is capped by the remaining verification budget. Verification retries never replay the dispatched action; post-dispatch cancellation or incomplete readback makes unsettled effect evidence unknown rather than retryable."
+      "description": "Read-only effect verification sub-budget. No input retry. Post-dispatch cancellation or incomplete evidence remains unknown."
     },
     "post_screenshot": {
       "type": "string",
@@ -1378,7 +1604,7 @@ Dispatch one action bound to a computer_observe snapshot, then observe and verif
         "never"
       ],
       "default": "auto",
-      "description": "auto includes the post-action screenshot only for snapshot-bound visual-point actions, explicit expect.visual_change, or an unknown dispatch outcome on either browser or application surfaces; always/never force the choice."
+      "description": "Auto includes images for point actions, explicit visual change, or unknown dispatch. Always/never override."
     },
     "post_max_elements": {
       "type": "integer",
@@ -1391,14 +1617,14 @@ Dispatch one action bound to a computer_observe snapshot, then observe and verif
       "minimum": 1,
       "maximum": 2000,
       "default": 180,
-      "description": "Browser only. Bound Chromium Accessibility nodes in the automatic post-action observation."
+      "description": "Browser AX node cap in post-state."
     },
     "post_max_depth": {
       "type": "integer",
       "minimum": 1,
       "maximum": 12,
       "default": 6,
-      "description": "Application only. Accessibility depth for the new post-action observation. It does not change target dispatch identity; dispatch and preflight reuse the source snapshot's max_depth."
+      "description": "App post-state AX depth; does not change source target identity."
     },
     "post_observation_detail": {
       "type": "string",
@@ -1406,12 +1632,12 @@ Dispatch one action bound to a computer_observe snapshot, then observe and verif
         "summary",
         "full"
       ],
-      "description": "Return a compact post-state summary or the full post-action semantic observation. Both browser and application surfaces default to summary; application summaries retain a bounded set of actionable post-snapshot refs. Request full only when the complete tree is required."
+      "description": "Summary by default. Full includes the post-action tree if it fits."
     },
     "include_menus": {
       "type": "boolean",
       "default": false,
-      "description": "Application only. Include menu trees in the new post-action observation. It does not change target dispatch identity; observe with include_menus=true when the source target itself is in a menu."
+      "description": "Include app menus in post-state; initial menu actions still require a snapshot with menus."
     },
     "expect": {
       "type": "object",
@@ -1431,7 +1657,7 @@ Dispatch one action bound to a computer_observe snapshot, then observe and verif
         },
         "visual_change": {
           "type": "boolean",
-          "description": "Explicitly require the screenshot SHA-256 fingerprint to change or remain unchanged. Requires screenshots in both the referenced and post-action observations; animations can satisfy this condition, so use it only when visual change is the intended effect."
+          "description": "Require both screenshot fingerprints to differ or match; animation can satisfy a difference."
         },
         "text": {
           "type": "string",
@@ -1481,16 +1707,403 @@ Dispatch one action bound to a computer_observe snapshot, then observe and verif
         },
         "target_value_matches": {
           "type": "boolean",
-          "description": "Application set_value only. Compare the post-action AXValue with the value being written inside the local application backend and return only a Boolean result. Non-sensitive set_value actions require this to remain true; sensitive targets do not support this readback."
+          "description": "App set_value only: compare privately and return a Boolean. Required for non-sensitive values; unavailable for sensitive targets."
+        },
+        "locate": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Read-only wait for one exact next control in the same scope.",
+          "anyOf": [
+            {
+              "required": [
+                "role"
+              ]
+            },
+            {
+              "required": [
+                "name"
+              ]
+            }
+          ],
+          "properties": {
+            "role": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "visible",
+                "enabled",
+                "editable",
+                "focused",
+                "checked",
+                "unchecked",
+                "selected",
+                "expanded",
+                "collapsed"
+              ]
+            }
+          }
         }
       },
-      "description": "Browser expectations use url/text/load/target_state and optional explicit semantic_change/visual_change checks; application expectations use frontmost and semantic target state fields including enabled/focused/checked/selected/expanded, plus private target_value_matches readback for non-sensitive set_value actions."
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "locate"
+            ]
+          },
+          "then": {
+            "maxProperties": 1
+          }
+        }
+      ],
+      "description": "Postconditions. Use locate alone to verify an actionable next target without activating it."
+    },
+    "mode": {
+      "type": "string",
+      "enum": [
+        "preview",
+        "apply"
+      ],
+      "description": "Form preview is read-only. Apply must be explicit."
+    },
+    "fields": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 6,
+      "description": "Up to six unique, non-sensitive refs. Browser fill/check/uncheck; app set_value/check/uncheck.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ref",
+          "action"
+        ],
+        "properties": {
+          "ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "fill",
+              "set_value",
+              "check",
+              "uncheck"
+            ]
+          },
+          "value": {
+            "type": "string",
+            "maxLength": 4000
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "action"
+              ],
+              "properties": {
+                "action": {
+                  "enum": [
+                    "fill",
+                    "set_value"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "value"
+              ]
+            },
+            "else": {
+              "not": {
+                "required": [
+                  "value"
+                ]
+              }
+            }
+          }
+        ]
+      }
     }
   },
   "required": [
     "surface",
     "snapshot_id",
     "action"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "expect"
+        ],
+        "properties": {
+          "expect": {
+            "required": [
+              "locate"
+            ]
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "target"
+        ],
+        "properties": {
+          "target": {
+            "required": [
+              "ref"
+            ]
+          },
+          "wait_for": {
+            "const": "none"
+          }
+        },
+        "if": {
+          "properties": {
+            "surface": {
+              "const": "application"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "action": {
+              "enum": [
+                "click",
+                "press",
+                "key_press"
+              ]
+            }
+          }
+        },
+        "else": {
+          "properties": {
+            "action": {
+              "enum": [
+                "click",
+                "double_click",
+                "hover",
+                "scroll",
+                "fill",
+                "type_text",
+                "select",
+                "focus",
+                "press",
+                "submit",
+                "scroll_into_view"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "const": "form"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "fields"
+        ],
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "target"
+              ]
+            },
+            {
+              "required": [
+                "destination"
+              ]
+            },
+            {
+              "required": [
+                "delta_x"
+              ]
+            },
+            {
+              "required": [
+                "delta_y"
+              ]
+            },
+            {
+              "required": [
+                "url"
+              ]
+            },
+            {
+              "required": [
+                "value"
+              ]
+            },
+            {
+              "required": [
+                "value_resource"
+              ]
+            },
+            {
+              "required": [
+                "key"
+              ]
+            },
+            {
+              "required": [
+                "wait_for"
+              ]
+            },
+            {
+              "required": [
+                "input_mode"
+              ]
+            },
+            {
+              "required": [
+                "element_timeout_seconds"
+              ]
+            },
+            {
+              "required": [
+                "post_screenshot"
+              ]
+            },
+            {
+              "required": [
+                "post_max_elements"
+              ]
+            },
+            {
+              "required": [
+                "post_max_ax_nodes"
+              ]
+            },
+            {
+              "required": [
+                "post_max_depth"
+              ]
+            },
+            {
+              "required": [
+                "post_observation_detail"
+              ]
+            },
+            {
+              "required": [
+                "include_menus"
+              ]
+            },
+            {
+              "required": [
+                "expect"
+              ]
+            }
+          ]
+        }
+      },
+      "else": {
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "mode"
+              ]
+            },
+            {
+              "required": [
+                "fields"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "action",
+          "surface"
+        ],
+        "properties": {
+          "action": {
+            "const": "form"
+          },
+          "surface": {
+            "const": "browser"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "fields": {
+            "items": {
+              "properties": {
+                "action": {
+                  "enum": [
+                    "fill",
+                    "check",
+                    "uncheck"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "action",
+          "surface"
+        ],
+        "properties": {
+          "action": {
+            "const": "form"
+          },
+          "surface": {
+            "const": "application"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "fields": {
+            "items": {
+              "properties": {
+                "action": {
+                  "enum": [
+                    "set_value",
+                    "check",
+                    "uncheck"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    }
   ]
 }
 ```
@@ -1547,6 +2160,27 @@ Dispatch one action bound to a computer_observe snapshot, then observe and verif
     },
     "post_observation_error": {
       "type": "string"
+    },
+    "mode": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string"
+    },
+    "field_count": {
+      "type": "integer"
+    },
+    "completed_count": {
+      "type": "integer"
+    },
+    "steps": {
+      "type": "array"
+    },
+    "stop_reason": {
+      "type": "string"
+    },
+    "next_target": {
+      "type": "object"
     }
   },
   "required": [
@@ -6154,6 +6788,9 @@ Read durable status and bounded, resource-redacted results. dependency_wait and 
     "created_at": {
       "type": "string"
     },
+    "updated_at": {
+      "type": "string"
+    },
     "started_at": {},
     "finished_at": {},
     "current_phase": {},
@@ -6275,6 +6912,9 @@ Request cancellation of a detached managed job. cancellation_outcome=requested i
       "type": "string"
     },
     "created_at": {
+      "type": "string"
+    },
+    "updated_at": {
       "type": "string"
     },
     "started_at": {},

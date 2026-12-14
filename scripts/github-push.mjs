@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { verifyCurrentReleaseAcceptance } from "./release-acceptance.mjs";
+import { verifyPortableAcceptance } from "../.github/scripts/verify-release-acceptance.mjs";
 import { assertGitHubBacklogReady } from "./github-backlog.mjs";
 import { parseReleaseVersion, requiresSoakForStable } from "./release-channel.mjs";
 import { verifyCurrentStableSoak } from "./release-soak.mjs";
@@ -31,7 +32,10 @@ try {
   const npmSession = await createHardenedNpmSession();
   let verificationError = null;
   try {
-    const acceptance = verifyCurrentReleaseAcceptance(root, { npmCli: npmSession.cli, env: process.env });
+    // Use the same pack inventory for the Git and promotion digests as for the archive.
+    const acceptance = verifyCurrentReleaseAcceptance(root, { npmCli: npmSession.cli, env: process.env,
+      onPacked: pack => verifyPortableAcceptance(root, [pack]),
+    });
     if (acceptance.required) {
       const path = `release-acceptance/v${acceptance.metadata.package_version}.json`;
       run(git, ["ls-files", "--error-unmatch", path], { capture: true });

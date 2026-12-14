@@ -177,7 +177,7 @@ try {
   if (record.files.some((item) => item.path === "toolchain/worker-runtime-types-seed.b64")) throw new Error("npm package contains the development-only Worker runtime type seed");
   for (const extensionFile of [
     "manifest.json", "service-worker.js", "broker-auth.js", "broker-liveness.js",
-    "pairing-bootstrap.js", "pairing.js", "page-automation.js",
+    "pairing-bootstrap.js", "pairing.js", "page-automation.js", "page-row.js",
     "browser-operation-contract.js", "browser-operations.js",
     "browser-computer-actions.js", "browser-computer-observation.js", "browser-error-boundary.js",
     "devtools-input.js", "devtools-observation.js", "devtools-session.js",
@@ -188,6 +188,7 @@ try {
   }
   if (!record.files.some((item) => item.path === "docs/LOCAL_AUTOMATION.md")) throw new Error("npm package omitted local-automation guidance");
   if (!record.files.some((item) => item.path === "src/local/core/secure-file.mjs")) throw new Error("npm package omitted the shared secure-file primitive");
+  if (!record.files.some((item) => item.path === "src/local/files/workspace-read-window.mjs")) throw new Error("npm package omitted the shared file-read window");
   if (!record.files.some((item) => item.path === "src/local/deploy/service-support.mjs")) throw new Error("npm package omitted identity-bound service-definition cleanup");
   if (record.files.some((item) => item.path === "src/local/daemon.mjs")) throw new Error("npm package retained the obsolete local daemon module name");
   for (const helper of [
@@ -205,7 +206,7 @@ try {
     "generate-policy-reference.mjs", "generate-tool-output-schemas.mjs",
     "generate-tool-reference.mjs", "generate-worker-types.mjs", "github-backlog.mjs", "github-push.mjs",
     "github-release-asset.mjs", "github-release.mjs", "global-package-installation.mjs",
-    "install-published-prerelease.mjs", "lib/git-version.mjs", "lib/npm.mjs", "lib/release.mjs",
+    "install-published-prerelease.mjs", "lib/check-evidence.mjs", "lib/git-version.mjs", "lib/npm.mjs", "lib/release.mjs",
     "lib/trusted-github-cli.mjs", "lib/verification.mjs",
     "local-release-acceptance.mjs", "macos-background-input-smoke.mjs",
     "network-retry.mjs", "npm-publication-policy.mjs",

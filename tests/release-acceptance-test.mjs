@@ -84,14 +84,24 @@ try {
   mkdirSync(dirname(recordPath), { recursive: true });
   writeFileSync(recordPath, `${JSON.stringify(record, null, 2)}\n`);
 
-  const verified = verifyCurrentReleaseAcceptance(root);
+  // Correct archive hashes alone cannot establish the Git and promotion digests.
+  const verifyForPush = () => verifyCurrentReleaseAcceptance(root, {
+    onPacked: pack => verifyPortableAcceptance(root, [pack]),
+  });
+  for (const field of ["package_content_sha256", "promotion_content_sha256"]) {
+    writeFileSync(recordPath, JSON.stringify({ ...record, [field]: "f".repeat(64) }));
+    expectThrow(verifyForPush, "digest does not match");
+  }
+  writeFileSync(recordPath, JSON.stringify(record));
+  const verified = verifyForPush();
   assert(verified.required && verified.metadata.shasum === metadata.shasum, "current package did not match its local acceptance record");
   verifyPublicationHandoff(verified);
   const candidateDirectory = join(root, ".release-candidate");
   mkdirSync(candidateDirectory);
   copyFileSync(join(output, metadata.filename), join(candidateDirectory, metadata.filename));
   const candidateManifest = {
-    schema_version: ACCEPTANCE_SCHEMA_VERSION,
+    schema_version: 2,
+    source_generation_sha256: "c".repeat(64),
     result: "pending",
     ...metadata,
     promotion_content_sha256: record.promotion_content_sha256,
@@ -251,7 +261,9 @@ function packFixtureMetadata() {
       mode: 0o644,
     })),
   }];
-}function git(args) {
+}
+
+function git(args) {
   const result = spawnSync("git", args, { cwd: root, encoding: "utf8", windowsHide: true });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${result.stderr || result.stdout}`);

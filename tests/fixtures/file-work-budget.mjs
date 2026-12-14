@@ -3,6 +3,7 @@ import { link, mkdtemp, open, rename, readFile, readdir, rm, truncate, writeFile
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { publicError } from "../../src/local/core/errors.mjs";
 import { FileMutationCoordinator } from "../../src/local/core/filesystem-identity.mjs";
 import { WorkspaceFileService, readBoundedFile, sha256, commitPatchTransaction } from "../../src/local/files/workspace-file-service.mjs";
 
@@ -18,6 +19,38 @@ async function fixture(run) {
   try { await run({ path, service, root }); }
   finally { await rm(root, { recursive: true, force: true }); }
 }
+
+test("an edit mismatch recommends one real readable line and a bounded character-safe preview", () => fixture(async ({ path, service }) => {
+  const reader = service();
+  const mismatch = async (raw, old_text, number) => {
+    await writeFile(path("a"), raw);
+    const source = await reader.readFile({ path: "a", max_bytes: Buffer.byteLength(raw) });
+    await assert.rejects(reader.editFile({ path: "a", old_text, new_text: "unused" }), (error) => {
+      const { details } = publicError(error);
+      assert.equal(details.reason, "text_not_found");
+      assert.deepEqual(details.candidate_lines, { start: number, end: number });
+      assert(number <= source.total_lines);
+      assert(details.candidate_snippet.isWellFormed());
+      assert(Buffer.byteLength(JSON.stringify(details)) <= 4096);
+      assert.doesNotMatch(details.candidate_snippet, /unrelated|[\r\n]/);
+      assert.match(details.candidate_snippet, /header/);
+      if (raw.startsWith("header ")) assert.match(details.candidate_snippet, /…$/);
+      return true;
+    });
+    assert.equal(await readFile(path("a"), "utf8"), raw);
+  };
+  await writeFile(path("a"), "first-row\r\n}\r\n");
+  for (const old_text of ["   ", "wrong-row}\nmissing"]) {
+    await assert.rejects(reader.editFile({ path: "a", old_text, new_text: "unused" }),
+      { code: "not_found", details: { reason: "text_not_found" } });
+  }
+  await mismatch("header\n", "header\nwrong", 1);
+  await mismatch("header\r\n" + "unrelated".repeat(70_000), "header\nwrong", 1);
+  await mismatch("header " + "🙂".repeat(301_000), "header\nwrong", 1);
+  await mismatch("header-label draft\r\n  header-label  \r\n", "header-label\nwrong", 2);
+  await mismatch("header " + "\t".repeat(700_000) + "done", "header\nwrong", 1);
+  await mismatch("\n".repeat(40_000) + "header", "header\nwrong", 40_001);
+}));
 
 test("numbered windows stop at the reported end, local and hosted", () => fixture(async ({ path, service }) => {
   for (const eol of ["\n", "\r\n"]) for (const suffix of ["", eol]) for (const rows of [[""], ["甲", "", "🙂"]]) {
@@ -39,6 +72,96 @@ test("numbered windows stop at the reported end, local and hosted", () => fixtur
         await assert.rejects(read({ ...options, max_bytes: options.max_bytes - 1 }), { code: "limit_exceeded" });
       }
     }
+  }
+}));
+
+test("replaying read_file hints preserves the original budget and line numbering through EOF", () => fixture(async ({ path, service }) => {
+  const rows = Array.from({ length: 600 }, (_, n) => String(n + 1).padStart(3, "0") + "甲".repeat(1364));
+  const raw = rows.join("\n") + "\n";
+  assert.equal(Buffer.byteLength(raw), 600 * 4096);
+  await writeFile(path("a"), raw);
+  const reader = service();
+  for (const options of [{}, { max_bytes: 512_000, with_line_numbers: true }]) {
+    let args = { path: "a", ...options };
+    const pieces = [];
+    for (let start = 1; start <= rows.length;) {
+      const page = await reader.readFile(args);
+      assert.equal(page.start_line, start);
+      assert(page.end_line >= start && page.end_line <= rows.length);
+      assert(Buffer.byteLength(page.content) <= (options.max_bytes ?? 1024 * 1024));
+      if (start === 1) assert.equal(page.end_line, options.with_line_numbers ? 124 : 256);
+      pieces.push(page.content);
+      start = page.end_line + 1;
+      if (start > rows.length) {
+        assert.equal(page.truncated, false);
+        assert.equal(page.next_action_affordance, undefined);
+        assert.equal(page.next_start_line, undefined);
+      } else {
+        assert.equal(page.truncated, true);
+        assert.equal(page.next_start_line, start);
+        const { action, ...next } = page.next_action_affordance;
+        assert.equal(action, "read_file");
+        assert.deepEqual(next, { path: "a", start_line: start, ...options });
+        assert.doesNotMatch(page.pagination_guidance, /end_line=\d/);
+        args = next;
+      }
+    }
+    const expected = rows.map((row, i) => String(i + 1).padStart(4) + " | " + row).join("\n");
+    assert.equal(options.with_line_numbers ? pieces.join("\n") : pieces.join(""), options.with_line_numbers ? expected : raw);
+  }
+}));
+
+test("range diagnostics distinguish EOF, reversed input, content and encoded result limits", () => fixture(async ({ path, service }) => {
+  const reader = service();
+  await writeFile(path("a"), "甲".repeat(10) + "\r\n");
+  for (const origin of ["local", "relay"]) {
+    const read = (args) => reader.readFile({ path: "a", ...args }, { authority: { origin } });
+    for (const end of [{}, { end_line: 3 }]) {
+      await assert.rejects(read({ start_line: 2, ...end }), { details: { reason: "line_out_of_range", total_lines: 1 } });
+    }
+    await assert.rejects(read({ start_line: 2, end_line: 1 }), { details: { reason: "invalid_line_range" } });
+    for (const end of [{}, { end_line: 1 }]) {
+      await assert.rejects(read({ max_bytes: 8, ...end }), {
+        code: "limit_exceeded", message: /max_bytes.*32 > 8/,
+        details: { reason: "read_limit", selected_bytes: 32, maximum_bytes: 8 },
+      });
+    }
+    assert.equal((await read({ max_bytes: 32 })).content, "甲".repeat(10) + "\r\n");
+  }
+  const relay = (args) => reader.readFile({ path: "a", ...args }, { authority: { origin: "relay" } });
+  const escaped = '"\\'.repeat(18_000);
+  await writeFile(path("a"), escaped);
+  for (const end of [{}, { end_line: 1 }]) {
+    await assert.rejects(relay(end), (error) => {
+      assert.equal(error.details?.reason, "hosted_read_result_limit");
+      assert.equal(error.details.selected_content_bytes, 36_000);
+      assert.equal(error.details.maximum_result_bytes, 65_536);
+      assert(error.details.actual_result_bytes > 72_000);
+      return true;
+    });
+  }
+  const row = '"\\'.repeat(19) + "甲\t\r\n";
+  await writeFile(path("a"), row.repeat(1200));
+  let assembled = "";
+  for (let start_line = 1; start_line <= 1200;) {
+    const page = await relay({ start_line, with_line_numbers: true });
+    assert(Buffer.byteLength(JSON.stringify(page)) <= 65_536);
+    assert.equal(page.start_line, start_line);
+    assert(page.end_line >= start_line);
+    assembled += (assembled ? "\n" : "") + page.content;
+    if (!page.truncated) break;
+    assert.equal(page.next_start_line, page.end_line + 1);
+    start_line = page.next_start_line;
+  }
+  assert.equal(assembled, Array.from({ length: 1200 }, (_, n) => String(n + 1).padStart(4) + " | " + row.slice(0, -2)).join("\n"));
+}));
+
+test("a numbering width change counts the new padding on every row", () => fixture(async ({ path, service }) => {
+  await writeFile(path("a"), "\r\n".repeat(10_000));
+  for (const origin of ["local", "relay"]) {
+    const read = (max_bytes) => service().readFile({ path: "a", start_line: 9999, with_line_numbers: true, max_bytes }, { authority: { origin } });
+    assert.equal((await read(16)).content, "9999 | ");
+    assert.equal((await read(17)).content, " 9999 | \n10000 | ");
   }
 }));
 

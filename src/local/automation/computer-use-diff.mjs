@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
-import { browserSemanticContent, comparableSemanticCoverage } from "./computer-use-policies.mjs";
+import { applicationOwnerWindowContinues, applicationWindowChanged } from "./computer-use-geometry.mjs";
+import { applicationProcessChanged } from "./computer-use-verification.mjs";
+import { applicationControlIdentityContinues, browserSemanticContent, comparableSemanticCoverage } from "./computer-use-policies.mjs";
 
 const MAX_DELTA_ENTRIES = 24;
 
@@ -19,21 +21,21 @@ const APPLICATION_COMPARABLE_FIELDS = Object.freeze([
 
 export function observationDiff(before, after, beforePrivateState = null, afterPrivateState = null) {
   const semanticDelta = before.surface === "browser"
-    ? browserSemanticDelta(before, after)
+    ? browserSemanticDelta(before, after, beforePrivateState?.browser_selection_omitted)
     : applicationSemanticDelta(before, after, beforePrivateState, afterPrivateState);
   const processChanged = before.surface === "application"
-    ? applicationProcessEpochChanged(beforePrivateState, afterPrivateState)
+    ? applicationProcessChanged(beforePrivateState, afterPrivateState)
     : null;
   const documentChanged = before.surface === "browser" && browserDocumentEpochChanged(before, after) === true;
   const includeAccessibility = hasAccessibilitySemantics(before) && hasAccessibilitySemantics(after);
   const semanticChanged = processChanged === true || documentChanged || semanticDelta.changed_count > 0
     ? true
-    : !comparableSemanticCoverage(before, after, beforePrivateState, afterPrivateState) ? null
+    : beforePrivateState?.browser_selection_omitted || !comparableSemanticCoverage(before, after, beforePrivateState, afterPrivateState) ? null
       : before.surface === "browser"
         ? semanticFingerprint(before, includeAccessibility) !== semanticFingerprint(after, includeAccessibility)
         : semanticDelta.added_count > 0 || semanticDelta.removed_count > 0;
   return {
-    target_changed: JSON.stringify(before.target) !== JSON.stringify(after.target) || processChanged === true,
+    target_changed: JSON.stringify(before.target) !== JSON.stringify(after.target) || processChanged === true || applicationWindowChanged(beforePrivateState, afterPrivateState),
     process_changed: processChanged,
     url_changed: before.surface === "browser" ? boundedStringChanged(before.target?.url, after.target?.url, 32768, false) : null,
     title_changed: before.surface === "browser" ? boundedStringChanged(before.target?.title, after.target?.title, 32768, true) : null,
@@ -74,8 +76,8 @@ export function buildContinuation(before, after, target, diff, beforePrivateStat
       target_identity_reason: targetMapping.reason,
       post_snapshot_refs_available: refs.length > 0,
       salient_post_refs: salientRefs.slice(0, 12),
-      reobserve_recommended: false,
-      reason: targetMapping.mapped_post_target_ref
+      reobserve_recommended: targetMapping.reason === "owner_window_changed",
+      reason: targetMapping.reason === "owner_window_changed" ? targetMapping.reason : targetMapping.mapped_post_target_ref
         ? "application_target_identity_mapped_to_post_snapshot"
         : "application_refs_are_snapshot_scoped_use_post_observation_refs",
     };
@@ -142,6 +144,9 @@ function mapApplicationTargetToPostSnapshot(before, after, target, beforePrivate
       reason: processContinuity === "unknown" ? "application_process_identity_unavailable" : "application_process_changed",
     };
   }
+  if (applicationWindowChanged(beforePrivateState, afterPrivateState)) {
+    return { previous_target_ref: identity.ref, target_identity_continues: false, mapped_post_target_ref: null, reason: "owner_window_changed" };
+  }
   const bindings = afterPrivateState?.application_ref_bindings;
   if (!bindings?.entries) {
     return { previous_target_ref: identity.ref, target_identity_continues: false, mapped_post_target_ref: null, reason: "post_identity_bindings_unavailable" };
@@ -151,6 +156,10 @@ function mapApplicationTargetToPostSnapshot(before, after, target, beforePrivate
     if (binding?.occurrence !== identity.occurrence || JSON.stringify(binding?.selector || {}) !== selectorKey) continue;
     if (!applicationOwnerWindowContinues(identity.owner_window_bounds, boundedBox(binding?.owner_window_bounds))) {
       return { previous_target_ref: identity.ref, target_identity_continues: false, mapped_post_target_ref: null, reason: "owner_window_changed" };
+    }
+    const current = after.semantic?.elements?.find((element) => element.ref === ref);
+    if (!applicationControlIdentityContinues(identity.element, current)) {
+      return { previous_target_ref: identity.ref, target_identity_continues: false, mapped_post_target_ref: null, reason: "target_semantic_identity_changed" };
     }
     return {
       previous_target_ref: identity.ref,
@@ -172,6 +181,7 @@ function applicationTargetIdentity(target, privateState) {
   if (!selector || !Number.isInteger(occurrence)) return null;
   return {
     ref,
+    element: semantic.element,
     selector,
     occurrence,
     owner_window_bounds: boundedBox(semantic.owner_window_bounds || privateBinding?.owner_window_bounds),
@@ -187,7 +197,7 @@ function applicationProcessContinuity(before, after, beforePrivateState, afterPr
   const right = nativeBoundedString(after?.target?.process_name, 1000, true);
   if (left === null || right === null) return "unknown";
   if (left && right && left !== right) return "changed";
-  const changed = applicationProcessEpochChanged(beforePrivateState, afterPrivateState);
+  const changed = applicationProcessChanged(beforePrivateState, afterPrivateState);
   return changed === null ? "unknown" : changed ? "changed" : "same";
 }
 
@@ -196,17 +206,6 @@ function browserHistoryEntryChanged(beforePrivateState, afterPrivateState) {
   const afterKey = privateBrowserString(afterPrivateState?.browser_history_entry_key, 512);
   if (!beforeKey || !afterKey) return null;
   return beforeKey !== afterKey;
-}
-
-function applicationProcessEpochChanged(beforePrivateState, afterPrivateState) {
-  const beforeId = beforePrivateState?.application_process_id;
-  const afterId = afterPrivateState?.application_process_id;
-  const beforeGeneration = beforePrivateState?.application_process_generation;
-  const afterGeneration = afterPrivateState?.application_process_generation;
-  if (!Number.isSafeInteger(beforeId) || beforeId < 1 || !Number.isSafeInteger(afterId) || afterId < 1
-      || typeof beforeGeneration !== "string" || !beforeGeneration || beforeGeneration.length > 2048 || /[\r\n\0]/.test(beforeGeneration)
-      || typeof afterGeneration !== "string" || !afterGeneration || afterGeneration.length > 2048 || /[\r\n\0]/.test(afterGeneration)) return null;
-  return beforeId !== afterId || beforeGeneration !== afterGeneration;
 }
 
 export function nativeBoundedString(value, maxLength, allowEmpty) {
@@ -235,18 +234,12 @@ function browserDocumentEpochChanged(before, after) {
   return left && right ? left !== right : null;
 }
 
-function applicationOwnerWindowContinues(beforeBounds, afterBounds) {
-  if (!beforeBounds && !afterBounds) return true;
-  if (!beforeBounds || !afterBounds) return false;
-  return ["x", "y", "width", "height"].every((key) => nearNumber(beforeBounds[key], afterBounds[key], 1));
-}
-
-function browserSemanticDelta(before, after) {
+function browserSemanticDelta(before, after, selectionOmitted) {
   return mapSemanticDelta(
     browserElementMap(before),
     browserElementMap(after),
     browserElementSummary,
-    BROWSER_COMPARABLE_FIELDS,
+    selectionOmitted ? BROWSER_COMPARABLE_FIELDS.filter((field) => field !== "selected") : BROWSER_COMPARABLE_FIELDS,
   );
 }
 
@@ -286,7 +279,7 @@ function browserFrameEpochMap(observation) {
     if (!epoch || !url) return null;
     map.set(frame.frame_id, `${epoch}\u0000${url}`);
   }
-  return map;
+  return map.size ? map : null;
 }
 
 function browserTargetFrameEpochSame(before, after, target) {
@@ -304,8 +297,16 @@ function browserTargetFrameEpochSame(before, after, target) {
 }
 
 function browserElementAt(observation, frameId, ref) {
-  const frame = (observation.semantic?.frames || []).find((candidate) => candidate?.frame_id === frameId);
-  return (frame?.elements || []).find((element) => element?.ref === ref) || null;
+  // computer_act accepts a ref, not (frame, ref), so a sibling collision is not reusable.
+  let match = null;
+  for (const frame of observation.semantic?.frames || []) {
+    for (const element of frame?.elements || []) {
+      if (element?.ref !== ref) continue;
+      if (match || frame.frame_id !== frameId) return null;
+      match = element;
+    }
+  }
+  return match;
 }
 
 function browserElementIdentityMatches(before, after) {
@@ -352,7 +353,7 @@ function applicationElementMap(observation, privateState = null) {
   return map;
 }
 
-function mapSemanticDelta(beforeMap, afterMap, summarize, comparableFields) {
+export function mapSemanticDelta(beforeMap, afterMap, summarize, comparableFields, limit = MAX_DELTA_ENTRIES) {
   const added = [];
   const removed = [];
   const changed = [];
@@ -362,7 +363,7 @@ function mapSemanticDelta(beforeMap, afterMap, summarize, comparableFields) {
   for (const [key, value] of afterMap) {
     if (!beforeMap.has(key)) {
       addedCount += 1;
-      pushBounded(added, summarize(value));
+      if (added.length < limit) added.push(summarize(value));
       continue;
     }
     const previous = beforeMap.get(key);
@@ -371,7 +372,7 @@ function mapSemanticDelta(beforeMap, afterMap, summarize, comparableFields) {
       .map(publicChangedField);
     if (!fields.length) continue;
     changedCount += 1;
-    pushBounded(changed, {
+    if (changed.length < limit) changed.push({
       before: summarize(previous),
       after: summarize(value),
       changed_fields: fields,
@@ -380,7 +381,7 @@ function mapSemanticDelta(beforeMap, afterMap, summarize, comparableFields) {
   for (const [key, value] of beforeMap) {
     if (afterMap.has(key)) continue;
     removedCount += 1;
-    pushBounded(removed, summarize(value));
+    if (removed.length < limit) removed.push(summarize(value));
   }
   return {
     before_count: beforeMap.size,
@@ -469,10 +470,6 @@ export function validSha256(value) {
 
 function semanticFingerprint(observation, includeAccessibility) {
   return createHash("sha256").update(JSON.stringify(browserSemanticContent(observation, includeAccessibility))).digest("hex");
-}
-
-function pushBounded(list, value) {
-  if (list.length < MAX_DELTA_ENTRIES) list.push(value);
 }
 
 export function boundedBox(value) {

@@ -8,7 +8,7 @@ import { assertOwnedByContext, principalBinding } from "../core/authority.mjs";
 import { BridgeError } from "../core/errors.mjs";
 import { assertKnownManagedJobStatus, assertManagedJobDirectoryIdentity } from "./redaction.mjs";
 import { assertManagedJobPlanIntegrity, managedJobPlanSha256 } from "./projection.mjs";
-import { managedJobDependencySucceeded } from "./dependencies.mjs";
+import { managedJobDependencySucceeded, projectManagedJobDependencyStatus } from "./dependencies.mjs";
 import { ACTIVE_JOB_STATES, isTerminalManagedJobStatus } from "./terminal-base.mjs";
 
 const ACTIVE_CHILD_SCHEMA = 1;
@@ -242,12 +242,13 @@ export function resolveManagedJobDependencies({ jobRoot, dependencyIds, currentJ
     }
     const dir = resolveManagedJobDirectory(jobRoot, jobId);
     reconcileStatus(dir);
-    const status = readRequiredJson(join(dir, "status.json"), 256 * 1024, "dependency job status");
-    if (status.job_id !== jobId || (!ACTIVE_JOB_STATES.has(status.status)
-      && status.status !== "staged" && !isTerminalManagedJobStatus(status.status))) {
+    const current = readRequiredJson(join(dir, "status.json"), 256 * 1024, "dependency job status");
+    if (current.job_id !== jobId || (!ACTIVE_JOB_STATES.has(current.status)
+      && current.status !== "staged" && !isTerminalManagedJobStatus(current.status))) {
       throw new BridgeError("integrity_error", "managed job dependency state is invalid");
     }
-    assertOwnedByContext(status, context, "managed job dependency");
+    assertOwnedByContext(current, context, "managed job dependency");
+    const status = projectManagedJobDependencyStatus(dir, current);
     if (status.status === "staged") {
       throw new BridgeError("invalid_request", "managed job dependency is staged and cannot become executable", {
         retryable: false, details: { dependency_job_id: jobId, dependency_status: status.status },

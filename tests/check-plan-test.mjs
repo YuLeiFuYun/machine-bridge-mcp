@@ -49,7 +49,7 @@ for (const name of readdirSync(new URL("../tests", import.meta.url))) {
 }
 const producers = coverageTasksForPlan(FULL_CHECK_TASKS, scripts);
 assert.deepEqual(new Set([...producers.values()].flat()), new Set(COVERAGE_FIXTURE_TESTS));
-assert.deepEqual(producers.get("managed-jobs:test"), ["tests/managed-jobs-test.mjs", "tests/managed-job-terminal-maintenance-test.mjs"]);
+assert.deepEqual(producers.get("managed-jobs:test"), ["tests/managed-jobs-test.mjs", "tests/managed-job-terminal-maintenance-test.mjs", "tests/managed-job-dependency-evidence-test.mjs"]);
 assert.equal(producers.get("agent-audit:test").length, 2);
 assert.throws(() => coverageTasksForPlan(FULL_CHECK_TASKS.filter((task) => task !== "browser-bridge:test"), scripts), /missing before gate/);
 for (const changed of ["preagent-audit:test", "postagent-audit:test", "agent-audit:test"]) {

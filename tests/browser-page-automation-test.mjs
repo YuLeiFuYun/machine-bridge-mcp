@@ -5,6 +5,22 @@ import { performance } from "node:perf_hooks";
 
 const source = await readFile(new URL("../browser-extension/page-automation.js", import.meta.url), "utf8");
 
+{
+  const context = vm.createContext({ URL, URLSearchParams });
+  const source = await readFile(new URL("../browser-extension/broker-auth.js", import.meta.url), "utf8");
+  vm.runInContext(source, context, { filename: "broker-auth.js" });
+  const { samePairingDocument } = context.__machineBridgeBrokerAuth;
+  const clean = "http://127.0.0.1:48122/pair";
+  const grant = "synthetic-fixture";
+  const original = clean + "#broker_port=48123&grant=" + grant;
+  assert(samePairingDocument(clean, clean, 48123, grant), "a clean pairing document failed identity checks");
+  assert(samePairingDocument(original, clean, 48123, grant), "Chromium's cached content-script URL rejected a clean same-document pairing");
+  assert(!samePairingDocument(original, original, 48123, grant), "a pairing document currently displaying its fragment was accepted");
+  assert(!samePairingDocument(original, clean.replace("48122", "48124"), 48123, grant), "a different tab origin was accepted");
+  assert(!samePairingDocument(original, clean, 48124, grant), "a different broker port was accepted");
+  assert(!samePairingDocument(original, clean, 48123, "different-fixture"), "mismatched pairing evidence was accepted");
+}
+
 class FakeElement {
   constructor(tagName, attributes = {}) {
     this.tagName = tagName.toUpperCase();
@@ -137,7 +153,8 @@ const context = vm.createContext({
 });
 vm.runInContext(source, context, { filename: "page-automation.js" });
 const api = context.__machineBridgePageAutomation;
-assert(api?.version === 6 && typeof api.inspect === "function" && typeof api.historyAction === "function",
+assert(api?.version === 7 && typeof api.inspect === "function" && typeof api.historyAction === "function"
+  && typeof api.inspectRow === "function" && typeof api.clickRow === "function",
   "page automation module did not expose its versioned fixed API");
 
 for (const [payload, expected] of [
@@ -318,6 +335,14 @@ const overflow = api.inspect({ maxElements: 10, includeValues: false });
 overflowScan = false;
 assert(overflow.document.scan_truncated === true && overflow.document.scanned_nodes === 100000 && overflow.truncated === true, "DOM scan safety limit was not enforced");
 const normalElements = elements;
+// The light DOM exactly fills the budget while an open shadow root still has a control.
+const lastHost = new FakeElement("div");
+lastHost.shadowRoot = { querySelectorAll: () => [button] };
+elements = Array(99999).fill(overflowElement).concat(lastHost);
+const shadowBoundary = api.inspect({ maxElements: 10, focusQuery: "Save" });
+assert(shadowBoundary.document.scanned_nodes === 100000 && shadowBoundary.document.scan_truncated
+  && shadowBoundary.truncated && shadowBoundary.document.focus_query_search_exhaustive === false,
+  "unvisited shadow roots at the exact node limit were mistaken for exhaustive coverage");
 elements = Array.from({ length: 10001 }, (_, index) => new FakeElement("button", { id: `ref-${index}`, text: `Button ${index}` }));
 const refBounded = api.inspect({ maxElements: 10001, includeValues: false });
 assert(refBounded.document.tracked_refs === 10000 && refBounded.document.ref_limit === 10000 && refBounded.document.refs_evicted >= 1, "stable element references were not bounded");
@@ -571,11 +596,13 @@ const currentApi = context.__machineBridgePageAutomation;
 vm.runInContext(source, context, { filename: "page-automation-reinject.js" });
 assert(context.__machineBridgePageAutomation === currentApi,
   "same-version page automation reinjection replaced the current instance and invalidated refs or document epoch state");
-const staleApi = Object.freeze({ action: async () => ({ stale: true }) });
+const staleApi = Object.freeze({ version: 6, action: async () => ({ stale: true }) });
 Object.defineProperty(context, "__machineBridgePageAutomation", { value: staleApi, configurable: true });
 vm.runInContext(source, context, { filename: "page-automation-upgrade.js" });
 assert(context.__machineBridgePageAutomation !== staleApi
-  && context.__machineBridgePageAutomation?.version === 6
+  && context.__machineBridgePageAutomation?.version === 7
+  && typeof context.__machineBridgePageAutomation.clickRow === "function"
+  && typeof context.__machineBridgePageAutomation.inspectRow === "function"
   && typeof context.__machineBridgePageAutomation.action === "function",
   "stale page automation instance was not replaced by the current versioned module");
 

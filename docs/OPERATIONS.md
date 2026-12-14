@@ -724,6 +724,28 @@ It rechecks jobs and locks after stopping services/daemons.
 An unreadable lock is treated as a blocker, not as inactivity.
 Do not manually delete a lock merely because it looks old; inspect the recorded PID and command first.
 
+## Model usage report
+
+Supply JSON, JSONL (`.jsonl`), or NDJSON (`.ndjson`) explicitly. One import accepts up to eight files, eight MiB per file, 32 MiB in all, and 20,000 source records. The reader projects usage fields rather than exposing model prompts or outputs. It never contacts the provider or scans account history. Supported formats are [OpenAI organization usage grouped by model](https://developers.openai.com/api/reference/resources/admin/subresources/organization/subresources/usage/methods/completions), dated OpenAI Responses objects, [Anthropic Messages and Analytics usage exports](https://platform.claude.com/docs/en/manage-claude/usage-cost-analytics-api), and [Gemini/Vertex usage metadata](https://docs.cloud.google.com/gemini-enterprise-agent-platform/reference/rest/v1/GenerateContentResponse) with recorded time and model. An aggregate export without model attribution does not create a guessed model.
+
+```sh
+machine-mcp usage --input usage.json
+machine-mcp usage --input usage.json --bucket day --timezone Asia/Shanghai --html > model-usage.html
+machine-mcp usage --input usage.json --model gpt-5-mini --strict --json
+```
+
+The command also reads focused daily JSON exports produced by `ccusage claude daily` or `ccusage codex daily`. Use the same IANA zone for the export and `--source-timezone`; `--timezone` controls display. Unified reports and sessions are not supported. Machine Bridge does not run ccusage or scan its source files.
+
+```sh
+machine-mcp usage --input codex-daily.json --source-timezone Asia/Shanghai --lang zh-CN --html > model-usage.html
+```
+
+Open the HTML locally. Choose a time range, model, source and available interval grain. Select a chart interval or model to narrow the totals and exact detail table. With an interval selected, model rankings and shares use that interval alone. Reset returns to the imported view. Presets end on the latest observed local date, not today. The report compares the preceding period only when both periods have compatible, continuous source and model coverage.
+
+Use half-open filters `--from` (included) and `--to` (excluded). Whole source buckets are never split. If a source interval differs from the display calendar (for example, after a daylight-saving shift), the report opens in source-interval view; a day or month view remains available only when the complete rows fit. Missing coverage is not zero; a known subtotal is not an exact total. Cache and reasoning counts follow provider definitions and are not added again. `--strict` still emits the report but exits 1 when an input cannot be fully imported; a valid filter with no matches still exits 0. Treat real reports as private.
+
+The bridge cannot infer model tokens from tool executions or read the ChatGPT or Gemini web subscription meter. An organization/API export is not a personal subscription quota.
+
 ## Logs
 
 ### Lifecycle and pending-call diagnosis

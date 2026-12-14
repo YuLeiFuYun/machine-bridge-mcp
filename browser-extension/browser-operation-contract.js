@@ -1,7 +1,7 @@
 (() => {
   if (globalThis.__machineBridgeBrowserOperationContract) return;
   const MUTATING_METHODS = new Set([
-    "manage_tabs", "point_action", "backend_node_action", "action", "fill_form", "upload_files", "screenshot",
+    "manage_tabs", "point_action", "backend_node_action", "action", "computer_form_field", "computer_row_click", "fill_form", "upload_files", "screenshot",
   ]);
   const MUTATION_RESULT_SETTLEMENT_UNKNOWN = "browser mutation may have completed; the action outcome is unknown because its result could not be delivered. Inspect browser state before retrying.";
   function exactFiniteNumber(value) {

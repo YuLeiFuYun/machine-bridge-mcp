@@ -1,6 +1,9 @@
 (() => {
-  const PAGE_AUTOMATION_VERSION = 6;
-  if (globalThis.__machineBridgePageAutomation?.version === PAGE_AUTOMATION_VERSION) return;
+  const PAGE_AUTOMATION_VERSION = 7;
+  if (globalThis.__machineBridgePageAutomation?.version === PAGE_AUTOMATION_VERSION
+      && typeof globalThis.__machineBridgePageAutomation.inputTarget === "function"
+      && typeof globalThis.__machineBridgePageAutomation.verifyComputerFormField === "function"
+      && typeof globalThis.__machineBridgePageAutomation.clickRow === "function") return;
 
   const INTERACTIVE_SELECTOR = "a,button,input,select,textarea,[role],[contenteditable]:not([contenteditable='false']),summary";
   const MAX_SHADOW_ROOTS = 200;
@@ -20,6 +23,8 @@
     "tag", "type", "role", "name", "id", "field_name", "label", "placeholder", "href", "sensitive", "in_shadow_dom",
   ]);
   const DOCUMENT_EPOCH = `doc_${Date.now().toString(36)}_${crypto.randomUUID()}`;
+  // A per-document counter alone aliases the first control in every frame.
+  const REF_SCOPE = DOCUMENT_EPOCH.slice(-17).replace("-", "");
   const elementRefs = new WeakMap();
   const refElements = new Map();
   let nextRef = 1;
@@ -53,7 +58,7 @@
       entries.push({ root, elements });
       if (visitedNodes >= maxNodes) break;
     }
-    return { roots, entries, visitedNodes, truncated };
+    return { roots, entries, visitedNodes, truncated: truncated || entries.length < roots.length };
   }
 
   function iterateElements(root) {
@@ -157,7 +162,7 @@
   function refFor(element) {
     let ref = elementRefs.get(element);
     if (!ref) {
-      ref = `e${nextRef++}`;
+      ref = `e${nextRef++}_${REF_SCOPE}`;
       elementRefs.set(element, ref);
     }
     rememberRef(ref, element);
@@ -320,6 +325,24 @@
     };
   }
 
+  // Read the live recipient in one renderer turn, not the layout that preceded
+  // debugger attachment, scrolling, focus handlers or pointer movement.
+  function inputTarget({ ref, expectedIdentity, epoch, url, action, point }) {
+    if (typeof ref !== "string" || !ref || epoch !== DOCUMENT_EPOCH || (url && safePageUrl(location.href) !== url)) return false;
+    const [element] = findElements({ ref }, { allowStaleRef: true });
+    if (!element || !snapshotIdentityMatches(element, expectedIdentity)) return false;
+    const operation = ["check", "uncheck", "submit"].includes(action) ? "press" : action;
+    if (actionabilityProblem(element, operation)) return false;
+    if (["press", "type_text", "fill"].includes(operation)) return ownsFocus(element);
+    // A child frame cannot hit-test top-frame CSS coordinates. Its caller
+    // additionally checks the backend node at the top-level location.
+    return !point || receivesPointerEvents(element, point);
+  }
+
+  function ownsFocus(element) {
+    return targetSurfaces(element).every((node) => node.getRootNode()?.activeElement === node);
+  }
+
   function pointProbe(params) {
     const x = exactFiniteNumber(params?.x);
     const y = exactFiniteNumber(params?.y);
@@ -331,7 +354,8 @@
     const raw = deepElementFromPoint(x, y);
     if (!raw) return { point: { x, y }, hit: null };
     const target = isInteractiveElement(raw) ? raw : raw.closest?.(INTERACTIVE_SELECTOR) || raw;
-    return { point: { x, y }, hit: describeElement(target, 0, false), raw_tag: String(raw.tagName || "").toLowerCase() };
+    const { epoch, url, viewport } = documentState();
+    return { point: { x, y }, hit: describeElement(target, 0, false), raw_tag: String(raw.tagName || "").toLowerCase(), epoch, url, viewport };
   }
 
   function deepElementFromPoint(x, y) {
@@ -503,7 +527,7 @@
     const element = await prepareElementForAction(params, progress);
     try {
       const result = actionTarget(element);
-      return { ok: true, element: describeElement(element, 0, false), point: result.point };
+      return { ok: true, element: describeElement(element, 0, false), point: result.point, epoch: DOCUMENT_EPOCH };
     } catch (error) {
       throw domMutationUnknown(params.action, error);
     }
@@ -513,8 +537,7 @@
     const prepared = validateActionPayload(params);
     const element = await waitForActionable(prepared.selector, prepared.action, prepared.timeoutMs, progress);
     await checkProgress(progress);
-    assertSnapshotIdentity(element, prepared.expectedIdentity);
-    const mutationStarted = await applyOne(element, prepared.action, prepared.value, prepared.key, prepared.timeoutMs, progress);
+    const mutationStarted = await applyOne(element, prepared.action, prepared.value, prepared.key, prepared.timeoutMs, progress, prepared.expectedIdentity);
     try {
       return { ok: true, element: describeElement(element, 0, false), input_mode: "dom" };
     } catch (error) {
@@ -543,6 +566,7 @@
         mutationStarted = true;
         scrollElementIntoView(element);
       }
+      assertSnapshotIdentity(element, prepared.expectedIdentity);
     } catch (error) {
       if (mutationStarted) throw domMutationUnknown(prepared.action, error);
       throw error;
@@ -637,6 +661,13 @@
     return value;
   }
 
+  function checkedState(element) {
+    // Every HTML input exposes .checked, including submit buttons.
+    if (!(element instanceof HTMLInputElement) || !["checkbox", "radio"].includes(element.type)
+        || element.indeterminate === true || typeof element.checked !== "boolean") return null;
+    return element.checked;
+  }
+
   function checkWait(params) {
     const prepared = validateWaitPayload(params);
     const elements = prepared.selector ? findElements(prepared.selector, { allowStaleRef: true }) : [];
@@ -650,8 +681,8 @@
       || (prepared.state === "hidden" && visible.length === 0)
       || (prepared.state === "enabled" && enabled.length > 0)
       || (prepared.state === "editable" && editable.length > 0)
-      || (prepared.state === "checked" && elements.some((element) => "checked" in element && element.checked === true))
-      || (prepared.state === "unchecked" && elements.some((element) => "checked" in element && element.checked === false));
+      || (prepared.state === "checked" && elements.some((element) => checkedState(element) === true))
+      || (prepared.state === "unchecked" && elements.some((element) => checkedState(element) === false));
     const textSearch = prepared.text ? pageContainsText(prepared.text) : { found: true, truncated: false, scanned_chars: 0 };
     const textMatched = textSearch.found;
     const loadMatched = !prepared.loadState
@@ -667,6 +698,81 @@
       text_scanned_chars: textSearch.scanned_chars,
       ready_state: document.readyState,
     };
+  }
+
+  // A form request binds an existing native control. Never resolve by label or
+  // retry the mutation if a framework replaces, rolls back or masks that node.
+  function verifyComputerFormField(params, progress) {
+    return computerFormField(params, progress, true);
+  }
+
+  async function computerFormField({ expectedFrameEpoch, expectedFrameUrl, topUrl, ...payload }, progress = null, verifyOnly = false) {
+    let started = false;
+    try {
+      const { selector, action, value, expectedIdentity } = validateActionPayload(payload);
+      if (!selector.ref || !expectedIdentity?.tag || expectedIdentity.sensitive !== false
+          || !["fill", "check", "uncheck"].includes(action) || !/^https?:\/\//.test(topUrl)
+          || new URL(expectedFrameUrl).origin !== new URL(topUrl).origin) throw new Error("invalid form control");
+      const element = findOne(selector);
+      const fill = action === "fill";
+      const stillBound = (focused = false) => {
+        if (!element || !element.isConnected || element.ownerDocument !== document
+            || expectedFrameEpoch !== DOCUMENT_EPOCH || expectedFrameUrl !== location.href
+            || topUrl !== globalThis.top.location.href || findOne(selector) !== element
+            || actionabilityProblem(element, action) || !snapshotIdentityMatches(element, expectedIdentity)) return false;
+        if (fill && !(element instanceof HTMLTextAreaElement || (element instanceof HTMLInputElement
+            && ["text", "search", "email", "url", "tel"].includes(element.type)))) return false;
+        if (!fill && !(element instanceof HTMLInputElement && ["checkbox", "radio"].includes(element.type))) return false;
+        if (focused) {
+          if (!ownsFocus(element)) return false;
+          let frame = globalThis;
+          for (let depth = 0; frame !== frame.top; depth += 1) {
+            if (depth >= 32 || !frame.frameElement || !ownsFocus(frame.frameElement)) return false;
+            frame = frame.parent;
+          }
+        }
+        return true;
+      };
+      const receivesInput = () => {
+        const { point } = actionTarget(element);
+        return point !== null && receivesPointerEvents(element, point);
+      };
+      await checkProgress(progress);
+      const desired = action === "check";
+      if (!stillBound() || (!verifyOnly && (fill || checkedState(element) !== desired) && !receivesInput())) {
+        throw new Error("invalid form control");
+      }
+      const changed = { supported: true, matched: false, stable: false, reason: "target_changed" };
+      if (!verifyOnly && fill) {
+        started = true;
+        element.focus({ preventScroll: true });
+        await checkProgress(progress);
+        if (!stillBound(true) || !receivesInput()) return changed;
+        setNativeValue(element, value);
+        dispatchValueEvents(element);
+      } else if (!verifyOnly && checkedState(element) !== desired) {
+        started = true;
+        element.click();
+      }
+      // Timers run in the service worker, so a background tab cannot turn this
+      // into an unbounded polling loop. No write occurs during either sample.
+      let matched = true;
+      for (const ms of [60, 140]) {
+        await delay(ms, progress);
+        if (!stillBound(!verifyOnly && fill)) return changed;
+        const equal = fill ? element.value === value : checkedState(element) === desired;
+        matched = matched && equal;
+      }
+      return { supported: true, matched, stable: matched, reason: matched ? "compared" : "not_matched" };
+    } catch {
+      throw new Error(started ? "browser action may have been dispatched; the action outcome is unknown"
+        : "snapshot_ref_identity_changed_before_dispatch");
+    }
+  }
+
+  function ariaBoolean(element, name) {
+    const state = element.getAttribute(name);
+    return state === "true" ? true : state === "false" ? false : null;
   }
 
   function describeElement(element, index, includeValues) {
@@ -689,7 +795,10 @@
       enabled: isEnabled(element),
       editable: isEditable(element),
       disabled: Boolean(element.disabled),
-      checked: "checked" in element ? Boolean(element.checked) : null,
+      checked: checkedState(element),
+      focused: element.getRootNode?.()?.activeElement !== undefined ? ownsFocus(element) : null,
+      expanded: ariaBoolean(element, "aria-expanded"),
+      selected_state: tag === "option" && typeof element.selected === "boolean" ? element.selected : ariaBoolean(element, "aria-selected"),
       selected: tag === "select" ? boundedPageText(element.value, MAX_PAGE_FIELD_CHARS) : null,
       href: tag === "a" ? safePageUrl(element.href) : "",
       sensitive,
@@ -723,14 +832,15 @@
 
   function isSensitiveElement(element, tag, type) {
     if (tag !== "input" && tag !== "textarea" && !element.isContentEditable) return false;
-    if (["password", "hidden"].includes(type)) return true;
+    if (["password", "hidden", "file"].includes(type)) return true;
     const autocomplete = String(element.getAttribute("autocomplete") || "").toLowerCase();
-    if (/(?:password|one-time-code|cc-number|cc-csc|cc-exp)/.test(autocomplete)) return true;
-    const identity = [element.id, element.getAttribute("name"), element.getAttribute("aria-label"), element.getAttribute("placeholder")]
+    if (/(?:password|one-time-code|cc-|webauthn)/.test(autocomplete)) return true;
+    const identity = [element.id, element.getAttribute("name"), element.getAttribute("aria-label"), element.getAttribute("placeholder"),
+      element.getAttribute("title"), labelText(element)]
       .map((value) => boundedPageText(value, 500))
       .join(" ")
       .toLowerCase();
-    return /(?:password|passwd|secret|token|api[-_ ]?key|otp|one[-_ ]?time|verification|cvc|cvv|security[-_ ]?code|card[-_ ]?number)/.test(identity);
+    return /(?:password|passwd|secret|token|api[-_ ]?key|otp|one[-_ ]?time|verification|cvc|cvv|security[-_ ]?code|card[-_ ]?number|密码|密钥|验证码|银行卡)/.test(identity);
   }
 
   async function waitForActionable(selector, actionName, timeoutMs, progress) {
@@ -755,10 +865,11 @@
     if (actionName === "upload") return isEnabled(element) ? "" : "file input is disabled";
     if (actionName === "scroll_into_view") return "";
     if (!isVisible(element)) return "element is not visible";
-    if (["click", "double_click", "hover", "fill", "type_text", "select", "check", "uncheck", "press", "submit"].includes(actionName) && !isEnabled(element)) return "element is disabled";
+    if (!isEnabled(element)) return "element is disabled";
     if (["fill", "type_text"].includes(actionName) && !isEditable(element)) return "element is not editable";
     if (actionName === "select" && !(element instanceof HTMLSelectElement)) return "element is not a select control";
-    if (["check", "uncheck"].includes(actionName) && !("checked" in element)) return "element is not checkable";
+    if (["check", "uncheck"].includes(actionName) && (checkedState(element) === null
+        || (actionName === "uncheck" && element.type === "radio"))) return "element is not checkable";
     return "";
   }
 
@@ -794,7 +905,11 @@
   function receivesPointerEvents(element, point) {
     const hit = deepElementFromPoint(point.x, point.y);
     if (!hit) return false;
-    if (hit === element || element.contains?.(hit)) return true;
+    if (hit === element) return true;
+    // A row may contain a separate button; a decorative child is still fine.
+    const control = hit.closest?.('button,a[href],input,select,textarea,summary,[role="button" i],[role="link" i],[role="checkbox" i]');
+    if (control && control !== element && targetSurfaces(control).some((node) => node === element || element.contains?.(node))) return false;
+    if (element.contains?.(hit)) return true;
     const hitSurfaces = targetSurfaces(hit);
     if (hitSurfaces.slice(1).some((host) => host === element || element.contains?.(host))) return true;
     const surfaces = targetSurfaces(element);
@@ -829,10 +944,17 @@
     return { point: { x: left + (right - left) / 2, y: top + (bottom - top) / 2 } };
   }
 
-  async function applyOne(element, operation, value, key, timeoutMs = 10000, progress = null) {
+  async function applyOne(element, operation, value, key, timeoutMs = 10000, progress = null, expectedIdentity = null) {
+    const assertRecipient = (focused = false) => {
+      assertSnapshotIdentity(element, expectedIdentity);
+      if (actionabilityProblem(element, operation) || (focused && expectedIdentity && !ownsFocus(element))) {
+        throw new Error("snapshot_ref_identity_changed_before_dispatch");
+      }
+    };
     await checkProgress(progress);
+    assertRecipient();
     const wanted = operation === "check" ? true : operation === "uncheck" ? false : null;
-    if (wanted !== null && Boolean(element.checked) === wanted) return false;
+    if (wanted !== null && checkedState(element) === wanted) return false;
     let selectedOption = null;
     if (operation === "select") {
       const text = requiredMutationText(value, "select value");
@@ -848,9 +970,16 @@
         await waitForStableBox(element, timeoutMs, progress);
         await waitForPointerTarget(element, timeoutMs, progress);
         await checkProgress(progress);
+        const assertPointer = () => {
+          assertRecipient();
+          const point = actionTarget(element).point;
+          if (!point || !receivesPointerEvents(element, point)) throw new Error("snapshot_ref_identity_changed_before_dispatch");
+        };
+        assertPointer();
         if (operation === "click") element.click();
         else if (operation === "double_click") {
           element.click();
+          assertPointer();
           element.click();
           element.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, composed: true, detail: 2 }));
         } else dispatchHoverEvents(element);
@@ -868,7 +997,7 @@
       if (wanted !== null) {
         mutationStarted = true;
         element.click();
-        if (Boolean(element.checked) !== wanted) throw new Error(`checkable control did not reach the requested ${wanted ? "checked" : "unchecked"} state`);
+        if (checkedState(element) !== wanted) throw new Error(`checkable control did not reach the requested ${wanted ? "checked" : "unchecked"} state`);
         return true;
       }
       if (operation === "select") {
@@ -881,6 +1010,7 @@
         const text = requiredMutationText(value, "fill value");
         mutationStarted = true;
         element.focus();
+        assertRecipient(true);
         if (element.isContentEditable) element.textContent = text;
         else setNativeValue(element, text);
         dispatchValueEvents(element);
@@ -890,6 +1020,7 @@
         const text = requiredMutationText(value, "type_text value");
         mutationStarted = true;
         element.focus();
+        assertRecipient(true);
         if (element.isContentEditable) element.textContent = `${element.textContent || ""}${text}`;
         else if (typeof element.setRangeText === "function" && Number.isInteger(element.selectionStart) && Number.isInteger(element.selectionEnd)) {
           element.setRangeText(text, element.selectionStart, element.selectionEnd, "end");
@@ -900,6 +1031,7 @@
       if (operation === "press") {
         mutationStarted = true;
         element.focus();
+        assertRecipient(true);
         element.dispatchEvent(new KeyboardEvent("keydown", { ...keyEvent, bubbles: true, composed: true }));
         element.dispatchEvent(new KeyboardEvent("keyup", { ...keyEvent, bubbles: true, composed: true }));
         return true;
@@ -1018,12 +1150,13 @@
   function isEnabled(element) {
     if (element.matches?.(":disabled")) return false;
     if (element.disabled) return false;
-    return String(element.getAttribute("aria-disabled") || "").toLowerCase() !== "true"
-      && !element.closest?.('[aria-disabled="true"]');
+    return targetSurfaces(element).every((node) => !node.inert
+      && String(node.getAttribute?.("aria-disabled") || "").toLowerCase() !== "true"
+      && !node.closest?.('[inert],[aria-disabled="true" i]'));
   }
 
   function isEditable(element) {
-    if (!isEnabled(element)) return false;
+    if (!isEnabled(element) || String(element.getAttribute("aria-readonly") || "").toLowerCase() === "true") return false;
     if (element.isContentEditable) return true;
     if (!(element instanceof HTMLInputElement) && !(element instanceof HTMLTextAreaElement)) return false;
     if (element.readOnly) return false;
@@ -1240,8 +1373,15 @@
     return new Promise((resolve) => { setTimeout(resolve, ms); });
   }
 
+  // Loaded together with page-row.js only for the private, scoped operations.
+  const rowEvidence = Object.freeze({
+    documentState, scanPageElements, describeElement, snapshotIdentityMatches, isVisible, isEnabled, checkProgress,
+  });
+  function inspectRow(params) { return globalThis.__machineBridgePageRow.inspectRow(params, rowEvidence); }
+  function clickRow(params, progress) { return globalThis.__machineBridgePageRow.clickRow(params, progress, rowEvidence); }
+
   Object.defineProperty(globalThis, "__machineBridgePageAutomation", {
-    value: Object.freeze({ version: PAGE_AUTOMATION_VERSION, inspect, documentState, historyAction, refIdentity, pointProbe, prepareAction, action, fillForm, uploadFiles, checkWait }),
+    value: Object.freeze({ version: PAGE_AUTOMATION_VERSION, inspect, inspectRow, clickRow, documentState, historyAction, refIdentity, inputTarget, pointProbe, prepareAction, action, computerFormField, verifyComputerFormField, fillForm, uploadFiles, checkWait }),
     configurable: true,
   });
 })();

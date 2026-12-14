@@ -403,6 +403,7 @@
         "status": "string",
         "main_outcome": "string",
         "created_at": "string",
+        "updated_at": "string",
         "started_at": "null",
         "finished_at": "unknown",
         "current_phase": "null",
@@ -429,6 +430,7 @@
         "cancellation_delivery": "string"
       },
       "conditional": [
+        "updated_at",
         "cleanup_will_run",
         "execution_started",
         "already_finished",
@@ -484,7 +486,14 @@
         "dispatch": "unknown",
         "recovery": "string",
         "dispatch_error": "string",
-        "post_observation_error": "string"
+        "post_observation_error": "string",
+        "mode": "string",
+        "status": "string",
+        "field_count": "integer",
+        "completed_count": "integer",
+        "steps": "array",
+        "stop_reason": "string",
+        "next_target": "object"
       },
       "conditional": [
         "verification",
@@ -499,7 +508,14 @@
         "dispatch",
         "recovery",
         "dispatch_error",
-        "post_observation_error"
+        "post_observation_error",
+        "mode",
+        "status",
+        "field_count",
+        "completed_count",
+        "steps",
+        "stop_reason",
+        "next_target"
       ],
       "required": [
         "surface",
@@ -521,7 +537,14 @@
         "capture": "object",
         "capabilities": "object",
         "semantic": "object",
-        "set_of_marks": "array"
+        "set_of_marks_omitted_reason": "string",
+        "set_of_marks": "array",
+        "set_of_marks_svg": "string",
+        "locate": "object",
+        "view": "string",
+        "controls": "array",
+        "coverage": "object",
+        "changes": "object"
       },
       "conditional": [
         "captured_at",
@@ -530,7 +553,14 @@
         "capture",
         "capabilities",
         "semantic",
-        "set_of_marks"
+        "set_of_marks_omitted_reason",
+        "set_of_marks",
+        "set_of_marks_svg",
+        "locate",
+        "view",
+        "controls",
+        "coverage",
+        "changes"
       ],
       "required": [
         "surface",
@@ -1197,6 +1227,7 @@
         "status": "string",
         "main_outcome": "string",
         "created_at": "string",
+        "updated_at": "string",
         "started_at": "null",
         "finished_at": "unknown",
         "current_phase": "null",
@@ -1218,6 +1249,7 @@
         "result": "object"
       },
       "conditional": [
+        "updated_at",
         "result"
       ],
       "required": [

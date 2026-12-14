@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { rmSync } from "node:fs";
 import { MANAGED_JOB_MAIN_OUTCOMES, MCP_TASK_ACTIVE_JOB_STATUSES, MCP_TASK_TERMINAL_JOB_STATUSES } from "../../shared/mcp-task-contract.mjs";
+import { isoInstantNanoseconds } from "../core/timing.mjs";
 
 export const ACTIVE_JOB_STATES = MCP_TASK_ACTIVE_JOB_STATUSES;
 
@@ -33,10 +34,16 @@ export function isTerminalManagedJobStatus(value) {
 export function isTerminalManagedJobResult(value, expectedJobId = "", status = {}) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   if (!isTerminalManagedJobStatus(value.status)) return false;
+  if (isTerminalManagedJobStatus(status?.status)
+      && (value.status !== status.status || value.finished_at !== status.finished_at)) return false;
+  // A legacy result may omit its outcome, but it may not contradict a known
+  // failed main phase. "unknown" is likewise not evidence of success.
+  if ((value.status === "succeeded" || value.status === "succeeded_cleanup_failed")
+      && managedJobMainOutcome({ ...status, ...value }) !== "succeeded") return false;
   if (value.main_outcome !== undefined && (value.main_outcome !== managedJobMainOutcome(value)
       || (status?.main_outcome !== undefined && value.main_outcome !== status.main_outcome))) return false;
   if (expectedJobId && value.job_id !== expectedJobId) return false;
-  if (typeof value.finished_at !== "string" || !Number.isFinite(Date.parse(value.finished_at))) return false;
+  if (isoInstantNanoseconds(value.finished_at) === null) return false;
   if (!Array.isArray(value.steps) || !Array.isArray(value.finally_steps)) return false;
   return true;
 }

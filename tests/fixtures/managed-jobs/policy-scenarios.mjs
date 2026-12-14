@@ -207,7 +207,7 @@ async function testTransientRecoveryMarkerBoundaries() {
     const delivered = await manager.readHosted({ job_id: staged.job_id });
     assert(delivered.status === "cancelled_before_start"
       && warnings.some((entry) => entry.message === "managed job delivered-result recovery marker could not be downgraded"
-        && entry.fields?.error_class === "resource_unavailable"),
+        && entry.fields?.error_class === "integrity_error"),
     "delivered transient recovery-marker storage failure was not recorded without replacing the successful read result");
   } finally {
     await rm(warningRoot, { recursive: true, force: true });

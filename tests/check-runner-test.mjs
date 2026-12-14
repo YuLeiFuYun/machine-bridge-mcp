@@ -136,6 +136,78 @@ if (task === "noisy-success") {
   assert.deepEqual(skipResult?.skipped, [{ task: "explicit-skip", reason: "host lacks /proc" }],
     "the plan did not return its skipped tasks to the caller that persists evidence");
 
+  // Use real node:test event streams: skips must survive both truncation and
+  // verbose forwarding. A missing or renamed required case is not success.
+  await mkdir(join(root, "tests"));
+  const isolated = { ...process.env };
+  delete isolated.NODE_TEST_CONTEXT;
+  delete isolated.NODE_V8_COVERAGE;
+  delete isolated.NODE_TEST_WORKER_ID;
+  const browserCase = join(root, "tests", "usage-visual-test.mjs");
+  const browserTask = "test:runtime";
+  for (const verbose of [false, true]) {
+    const successes = [];
+    const verify = (mode, task, script, env = isolated) => runVerificationPlan({
+      mode, tasks: [task], npmCli: fakeNpm, packageScripts: { [task]: "node " + script },
+      cwd: root, stdout: sink(), stderr: sink(), verbose, env, onTaskSuccess: name => successes.push(name),
+    });
+    const check = (mode, env) => verify(mode, browserTask, "--test tests/usage-visual-test.mjs", env);
+    const fixture = 'import test from "node:test";test("offline usage: real CLI exports in isolated Chromium, four viewports, two languages and two themes", ';
+    await writeFile(browserCase, fixture + 't => t.skip("no browser"));');
+    const partial = await check("fast");
+    assert.equal(partial.skipped.length, 1);
+    assert.match(partial.skipped[0].reason, /1 skipped/);
+    await assert.rejects(check("full"), /required verification skipped/);
+    await assert.rejects(check("platform", { ...isolated, CI: "true" }), /required verification skipped/);
+    await writeFile(browserCase, 'import test from "node:test";test("unrelated", () => {});');
+    await assert.rejects(check("full"), /missing required test evidence: usage-view/);
+    await writeFile(browserCase, fixture.replace(", four viewports, two languages and two themes", " (data only)") + '() => {});');
+    await assert.rejects(check("full"), /missing required test evidence: usage-view/);
+    await writeFile(browserCase, fixture + '() => { throw new Error("fixture failure"); });');
+    await assert.rejects(check("full"), /verification task failed/);
+    assert.deepEqual(successes, []);
+    await writeFile(browserCase, fixture + '() => {});');
+    assert.deepEqual((await check("full")).scenarios, ["usage-view"]);
+    assert.deepEqual(successes, [browserTask]);
+
+    for (const [task, message, success, scenario] of [
+      ["worker:integration-test", "worker integration test skipped (loopback listener unavailable)", "worker OAuth/MCP integration test ok", "worker-loopback"],
+      ["oauth-browser:test", "OAuth browser navigation test skipped: Chrome not found", "OAuth browser navigation test ok", "oauth-navigation"],
+    ]) {
+      await writeFile(join(root, "probe.mjs"), "console.log(" + JSON.stringify(message) + ");");
+      await assert.rejects(verify("full", task, "probe.mjs"), /required verification skipped/);
+      await writeFile(join(root, "probe.mjs"), "console.log('no result');");
+      await assert.rejects(verify("full", task, "probe.mjs"), /missing required test evidence/);
+      await writeFile(join(root, "probe.mjs"), "console.log(" + JSON.stringify(success) + ");");
+      assert.deepEqual((await verify("full", task, "probe.mjs")).scenarios, [scenario]);
+    }
+    for (const line of ["MBM_TEST_SKIP: unavailable", "ok 1 - test # SKIP no browser", "ℹ skipped 1"]) {
+      await writeFile(join(root, "probe.mjs"), "console.log('A'.repeat(70000));console.log(" + JSON.stringify(line) + ");console.log('B'.repeat(70000));");
+      const result = await verify("fast", "optional", "probe.mjs");
+      assert.equal(result.skipped.length, 1);
+    }
+  }
+
+  // A long reason used to erase its own directive when split across reads.
+  await writeFile(join(root, "probe.mjs"), 'process.stdout.write("MBM_TEST_SKIP: " + "A".repeat(200000), () => console.log("end"));');
+  await assert.rejects(runVerificationPlan({
+    mode: "full", tasks: ["standalone"], npmCli: fakeNpm, packageScripts: { standalone: "node probe.mjs" },
+    cwd: root, stdout: sink(), stderr: sink(), env: isolated,
+  }), /required verification skipped/);
+
+  const swift = "tests/macos-native-build-test.mjs";
+  await writeFile(join(root, swift), 'import test from "node:test";test("macOS native Swift tools compile with optimization", { skip: true }, () => {});');
+  const nativePlan = () => runVerificationPlan({
+    mode: "full", tasks: ["test:platform-unit"], npmCli: fakeNpm,
+    packageScripts: { "test:platform-unit": "node --test " + swift }, cwd: root, stdout: sink(), stderr: sink(), env: isolated,
+  });
+  if (process.platform === "darwin") await assert.rejects(nativePlan(), /required verification skipped/);
+  else assert.deepEqual((await nativePlan()).notApplicable, ["macos-native-build"]);
+  await writeFile(join(root, swift), 'import test from "node:test";test("unrelated", () => {});');
+  await assert.rejects(nativePlan(), /missing required test evidence: macos-native-build/);
+  await writeFile(join(root, swift), 'import test from "node:test";test("macOS native Swift tools compile with optimization", () => {});');
+  assert.deepEqual((await nativePlan()).notApplicable, []);
+
   const timeoutOut = sink();
   const timeoutErr = sink();
   await assert.rejects(() => runVerificationPlan({
@@ -290,26 +362,27 @@ if (task === "noisy-success") {
     const series = controlledSpawn();
     const done = [];
     const task = "managed-jobs:test";
+    const files = directNodeTestFiles(task, scripts);
     const run = runVerificationPlan({
       mode: "series", tasks: [task], packageScripts: scripts,
       npmCli: fakeNpm, cwd: root, stdout: sink(), stderr: sink(),
       taskEnvironments: new Map([[task, { NODE_V8_COVERAGE: coverageDirectory }]]),
       spawnProcess: series.spawn, onTaskSuccess: (name) => done.push(name),
     });
-    assert.equal(series.invocations.length, 1);
-    assert.equal(series.invocations[0].options.env.NODE_V8_COVERAGE, undefined);
-    series.finish(task, 0);
-    await turn();
-    assert.equal(series.invocations[1].options.env.NODE_V8_COVERAGE, coverageDirectory);
-    series.finish(task, status);
-    if (status) await assert.rejects(run, /verification task failed/);
-    else {
-      await turn();
-      series.finish(task, 0);
-      await run;
+    // The package script can gain a fourth (or later) fixture. Settle every
+    // controlled child on success instead of waiting forever for an unseen close.
+    const expected = status ? files.slice(0, 2) : files;
+    for (const [index, file] of expected.entries()) {
+      if (index) await turn();
+      assert.equal(series.invocations.length, index + 1, "serial plan started an unexpected number of children");
+      assert.deepEqual(series.invocations[index].args, [file]);
+      assert.equal(series.invocations[index].options.env.NODE_V8_COVERAGE, index ? coverageDirectory : undefined);
+      series.finish(task, index === 1 ? status : 0);
     }
+    if (status) await assert.rejects(run, /verification task failed/);
+    else await run;
     assert.deepEqual(done, status ? [] : [task]);
-    assert.deepEqual(series.invocations.map(({ args }) => args), directNodeTestFiles(task, scripts).slice(0, status ? 2 : 3).map((file) => [file]));
+    assert.equal(series.invocations.length, expected.length);
     assert(series.invocations.every(({ options }) => options.shell === false));
   }
 
@@ -364,6 +437,9 @@ if (task === "noisy-success") {
     captureGeneration: () => generation,
     run: async () => 42,
   }), 42, "stable verification generation lost a successful result");
+  await assert.rejects(() => runWithStableGeneration({
+    initialGeneration: "before-plan", captureGeneration: () => "after-plan", run: async () => 42,
+  }), /changed during verification; discard this run/);
   const stableFailure = new Error("stable task failed");
   await assert.rejects(() => runWithStableGeneration({
     captureGeneration: () => generation,

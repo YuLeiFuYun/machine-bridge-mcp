@@ -50,6 +50,19 @@
         || !Number.isInteger(port) || port < 1024 || port > 65535) return null;
     return parsed;
   }
+  function samePairingDocument(documentUrl, currentTabUrl, port, grant) {
+    const tab = parsePairingPage(currentTabUrl);
+    if (!tab || typeof documentUrl !== "string") return false;
+    let document;
+    try { document = new URL(documentUrl); } catch { return false; }
+    // Chromium can cache the original content-script URL after replaceState.
+    if (document.hash) {
+      const fragment = new URLSearchParams(document.hash.slice(1));
+      if (fragment.size !== 2 || fragment.get("broker_port") !== String(port) || fragment.get("grant") !== grant) return false;
+      document.hash = "";
+    }
+    return parsePairingPage(document.href)?.href === tab.href;
+  }
   async function brokerFetch(url, method) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 1500);
@@ -79,7 +92,7 @@
   }
 
   globalThis.__machineBridgeBrokerAuth = Object.freeze({
-    extensionProtocol, pairingUrlFromEndpoint, parseBrokerEndpoint: parseEndpoint, parsePairingPage,
+    extensionProtocol, pairingUrlFromEndpoint, parseBrokerEndpoint: parseEndpoint, parsePairingPage, samePairingDocument,
     internal: Object.freeze({ brokerFetch, fixedEqual, hmac, randomBase64Url, tokenPattern: TOKEN, noncePattern: NONCE, proofPattern: PROOF }),
   });
 })();

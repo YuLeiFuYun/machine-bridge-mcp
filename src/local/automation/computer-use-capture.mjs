@@ -1,24 +1,53 @@
 import { createHash } from "node:crypto";
-import { applicationCaptureCoherence, applicationScreenshotBytes, applicationScreenshotError, applicationWindowBinding, applicationWindowRevalidationError, sameApplicationWindowIdentity, staleSnapshot, applicationElementSupportsPointClick, prepareApplicationObservationElements } from "./computer-use-geometry.mjs";
+import { applicationCaptureCoherence, applicationScreenshotBytes, applicationScreenshotError, applicationWindowBinding, applicationWindowRevalidationError, sameApplicationWindowIdentity, staleSnapshot, applicationElementSupportsPointClick, positiveNativeViewport, prepareApplicationObservationElements, normalizedWindowBounds } from "./computer-use-geometry.mjs";
 import { clampInt, optionalApplicationFocusQuery, optionalBoolean, requiredString, requiredSurface, validateObserveArgs } from "./computer-use-contracts.mjs";
-import { requiredComputerObserveRemainingTimeoutSeconds, browserObservationArgs, validateApplicationInspectionEvidence, validateBrowserObservationForSnapshot } from "./computer-use-policies.mjs";
+import { computerObserveDeadlineError, requiredComputerObserveRemainingTimeoutSeconds, browserObservationArgs, validateApplicationInspectionEvidence, validateBrowserObservationForSnapshot } from "./computer-use-policies.mjs";
 import { optionalPrivateApplicationProcessGeneration, optionalPrivateApplicationProcessId, requiredPrivateApplicationProcessGeneration, requiredPrivateApplicationProcessId } from "./computer-use-verification.mjs";
 import { buildBrowserObservation, extractBrowserPrivateBindings, projectSetOfMarks, renderSetOfMarksSvg } from "./computer-use-observation.mjs";
 import { assertObservationResultFits, isResultLimitExceeded, omitApplicationScreenshotForResultBudget, omitBrowserScreenshotForResultBudget } from "./computer-use-result-budget.mjs";
 import { createMonotonicDeadline } from "../core/timing.mjs";
+import { captureLocated, normalizeComputerLocator } from "./computer-use-locator.mjs";
+import { captureWithinRow } from "./computer-use-row.mjs";
+import { prepareObservationView, projectObservationView, retainObservationEvidence } from "./computer-use-compact.mjs";
 
 // The overlay is an aid, not evidence. Cap it so a very large page cannot consume the whole
 // observation result budget and turn a successful capture into a limit failure.
 const MAX_SET_OF_MARKS_SVG_BYTES = 192 * 1024;
 
-export async function captureComputerUse(ctx, args, context, operationDeadline = null) {
+export async function captureComputerUse(ctx, args, context, operationDeadline = null, publish = true) {
   const surface = requiredSurface(args.surface);
   validateObserveArgs(surface, args);
-  if (surface === "browser") return captureBrowserObservation(ctx, args, context);
-  return captureApplicationObservation(ctx, args, context, operationDeadline);
+  const { args: options, baseline } = prepareObservationView(ctx.snapshots, args);
+  if (args.locate && Object.hasOwn(args.locate, "within_row")) {
+    return captureWithinRow(ctx, options, context, operationDeadline, publish);
+  }
+  const query = normalizeComputerLocator(args.locate);
+  const deadline = operationDeadline || createMonotonicDeadline(clampInt(args.timeout_seconds, 30, 1, 60) * 1000, ctx.now);
+  const capture = (request) => surface === "browser"
+    ? captureBrowserObservation(ctx, request, context)
+    : captureApplicationObservation(ctx, request, context, deadline);
+  const result = query ? await captureLocated(ctx, options, context, query, deadline, capture) : await capture(options);
+  if (!publish) return result;
+  const { observation, privateState } = result;
+  const compact = options.view === "compact" || baseline;
+  const view = compact ? projectObservationView(result, baseline) : observation;
+  if (compact) {
+    assertObservationResultFits(view, []);
+    // A baseline can expire or be consumed while the provider is still capturing.
+    if (baseline && ctx.snapshots.get(options.since_snapshot_id) !== baseline) throw staleSnapshot("baseline changed during capture");
+    retainObservationEvidence(result);
+    result.imageContent = [];
+  } else {
+    result.imageContent = fitObservationWithinBudget(observation, result.imageContent, surface === "browser"
+      ? omitBrowserScreenshotForResultBudget : omitApplicationScreenshotForResultBudget);
+  }
+  ctx.throwIfCancelled(context);
+  if (deadline.expired()) throw computerObserveDeadlineError();
+  view.snapshot_id = observation.snapshot_id = ctx.snapshots.add(observation, privateState);
+  return { observation: view, privateState, imageContent: result.imageContent };
 }
 
-export async function captureApplicationScreenshot(ctx, { application, screenshotRequested, timeoutSeconds, captureDeadline }, context) {
+async function captureApplicationScreenshot(ctx, { application, screenshotRequested, timeoutSeconds, captureDeadline }, context) {
   let screenshot = null;
   let screenshotError = "";
   if (screenshotRequested && typeof ctx.applications.captureApplication === "function") {
@@ -68,69 +97,61 @@ function applyObservationMarks(observation, elements, wantsMarks, dimensions = {
 
 function fitObservationWithinBudget(observation, initialImages, omitScreenshot) {
   let imageContent = Array.isArray(initialImages) ? [...initialImages] : [];
-  try {
-    assertObservationResultFits(observation, imageContent);
-    return imageContent;
-  } catch (firstError) {
-    if (!isResultLimitExceeded(firstError)) throw firstError;
-    if (observation.set_of_marks_svg) {
-      delete observation.set_of_marks_svg;
-      observation.set_of_marks_svg_omitted = "size_budget";
-      try {
-        assertObservationResultFits(observation, imageContent);
-        return imageContent;
-      } catch (svgError) {
-        if (!isResultLimitExceeded(svgError)) throw svgError;
-      }
+  // Each retry removes one optional layer. The locator verdict is never recomputed
+  // from the shortened display list, and a removed image cannot retain point authority.
+  for (;;) {
+    try {
+      assertObservationResultFits(observation, imageContent);
+      return imageContent;
+    } catch (error) {
+      if (!isResultLimitExceeded(error)) throw error;
+      if (observation.set_of_marks_svg) {
+        delete observation.set_of_marks_svg;
+        observation.set_of_marks_svg_omitted = "size_budget";
+      } else if (observation.set_of_marks) {
+        delete observation.set_of_marks;
+        observation.capture.marks_included = false;
+        observation.set_of_marks_omitted_reason = "result_budget";
+      } else if (imageContent.length) {
+        omitScreenshot(observation);
+        imageContent = [];
+      } else if (observation.locate?.candidates.length) {
+        observation.locate.candidates = [];
+        observation.locate.candidates_truncated = true;
+      } else throw error;
     }
-    if (observation.set_of_marks) {
-      delete observation.set_of_marks;
-      if (observation.capture) observation.capture.marks_included = false;
-      observation.set_of_marks_omitted_reason = "result_budget";
-      try {
-        assertObservationResultFits(observation, imageContent);
-        return imageContent;
-      } catch (marksError) {
-        if (!isResultLimitExceeded(marksError) || !imageContent.length) throw marksError;
-      }
-    }
-    if (!imageContent.length) throw firstError;
-    omitScreenshot(observation);
-    imageContent = [];
-    assertObservationResultFits(observation, imageContent);
-    return imageContent;
   }
 }
 
-export async function captureBrowserObservation(ctx, args, context) {
-  const captured = await ctx.browser.observeComputer(browserObservationArgs(args), context);
+async function captureBrowserObservation(ctx, args, context) {
+  const request = browserObservationArgs(args);
+  const captured = await ctx.browser.observeComputer(request, context);
   ctx.throwIfCancelled(context);
-  const privateState = extractBrowserPrivateBindings(captured);
   validateBrowserObservationForSnapshot(captured);
-  const observation = buildBrowserObservation(captured, args);
-  const wantsMarks = args?.set_of_marks === true || args?.include_marks === true;
-  if (wantsMarks && observation?.semantic?.frames) {
-    const vp = observation.semantic?.viewport || {};
-    const topFrameElements = observation.semantic.frames
-      .filter((frame) => frame.frame_id === 0 || frame.frame_id === undefined)
-      .flatMap((frame) => frame.elements || []);
-    applyObservationMarks(
-      observation,
-      topFrameElements,
-      true,
-      { width: vp.width, height: vp.height },
-    );
+  if ((request.tab_id !== undefined && captured.tab_id !== request.tab_id)
+      || (captured.semantic?.tab_id !== undefined && captured.semantic.tab_id !== captured.tab_id)) {
+    throw staleSnapshot("browser tab changed during capture");
   }
-  const imageContent = fitObservationWithinBudget(
-    observation,
-    Array.isArray(captured.imageContent) ? captured.imageContent : [],
-    omitBrowserScreenshotForResultBudget,
-  );
-  observation.snapshot_id = ctx.snapshots.add(observation, privateState);
-  return { observation, privateState, imageContent };
+  const privateState = extractBrowserPrivateBindings(captured);
+  const { all_frames, max_frames, max_elements } = request;
+  privateState.browser_scope = { all_frames, max_frames, max_elements };
+  const images = request.include_screenshot && Array.isArray(captured.imageContent) ? captured.imageContent : [];
+  const observation = buildBrowserObservation(captured, { include_screenshot: images.length > 0 });
+  const wantsMarks = args?.set_of_marks === true || args?.include_marks === true;
+  if (wantsMarks) {
+    const { viewport, frames } = observation.semantic;
+    if ((viewport || observation.capture.screenshot) && !positiveNativeViewport(viewport)) {
+      observation.capture.marks_included = false;
+      observation.set_of_marks_omitted_reason = "unaligned_viewport";
+    } else {
+      const top = frames.filter((frame) => frame.frame_id === 0);
+      applyObservationMarks(observation, top.length === 1 ? top[0].elements : [], true, viewport ?? {});
+    }
+  }
+  return { observation, privateState, imageContent: images };
 }
 
-export async function captureApplicationObservation(ctx, args, context, operationDeadline = null) {
+async function captureApplicationObservation(ctx, args, context, captureDeadline) {
   const application = requiredString(args.application, "application", 300);
   const maxElements = clampInt(args.max_elements, 200, 1, 500);
   const maxDepth = clampInt(args.max_depth, 6, 1, 12);
@@ -138,7 +159,6 @@ export async function captureApplicationObservation(ctx, args, context, operatio
   const includeMenus = optionalBoolean(args.include_menus, "include_menus", false);
   const focusQuery = optionalApplicationFocusQuery(args.focus_query);
   const timeoutSeconds = clampInt(args.timeout_seconds, 30, 1, 60);
-  const captureDeadline = operationDeadline || createMonotonicDeadline(timeoutSeconds * 1000, ctx.now);
   const screenshotRequested = optionalBoolean(args.include_screenshot, "include_screenshot", true);
   const {
     screenshotError, image, screenshotSource, screenshotSha256, windowBinding,
@@ -154,7 +174,7 @@ export async function captureApplicationObservation(ctx, args, context, operatio
     include_values: includeValues,
     include_menus: includeMenus,
     include_geometry: true,
-    include_window_state: Boolean(windowBinding),
+    include_window_state: true,
     timeout_seconds: requiredComputerObserveRemainingTimeoutSeconds(captureDeadline, timeoutSeconds),
   }, context);
   validateApplicationInspectionEvidence(inspected);
@@ -176,12 +196,15 @@ export async function captureApplicationObservation(ctx, args, context, operatio
     captureDeadline,
     context,
   });
+  const windowIdentity = windowBinding ? (windowCoherent === true ? windowBinding : null)
+    : inspectedWindowIdentity(inspected, applicationProcessId, applicationProcessGeneration);
+  const geometry = args.locate || args.view === "compact" || args.view === "changes" || windowCoherent === true ? windowIdentity : null;
   const visualPointCapability = ctx.applications.visualPointCapability();
   const prepared = prepareApplicationObservationElements(inspected.elements, {
     maxElements,
     focusQuery,
-    windowBounds: windowCoherent === true ? windowBinding?.bounds || null : null,
-    requireWindowOwnership: windowCoherent === true,
+    windowBounds: geometry?.bounds ?? null,
+    requireWindowOwnership: Boolean(geometry),
     sourceTruncated: inspected.truncated === true,
   });
   const semanticPointCoverageComplete = inspected.truncated === false && prepared.truncated === false;
@@ -218,7 +241,7 @@ export async function captureApplicationObservation(ctx, args, context, operatio
       snapshot_bound_visual_points: screenshotSource === "macos_window" && Boolean(windowBinding) && windowCoherent !== false && visualPointCapability.available === true,
       snapshot_bound_semantic_points: semanticPointGeometry,
       accessibility_geometry: prepared.elements.some((element) => element.bounding_box),
-      accessibility_geometry_coherent: windowCoherent === true,
+      accessibility_geometry_coherent: Boolean(geometry),
       visual_grounding: false,
       visual_point_backend: visualPointCapability.backend || "disabled",
       visual_point_configured: visualPointCapability.configured === true,
@@ -249,17 +272,20 @@ export async function captureApplicationObservation(ctx, args, context, operatio
     application_inspection: { max_depth: maxDepth, include_menus: includeMenus },
   };
   if (windowBinding) privateState.application_window_binding = windowBinding;
-  const imageContent = fitObservationWithinBudget(
-    observation,
-    image ? [image] : [],
-    omitApplicationScreenshotForResultBudget,
-  );
-  ctx.throwIfCancelled(context);
-  observation.snapshot_id = ctx.snapshots.add(observation, privateState);
-  return { observation, privateState, imageContent };
+  if (windowIdentity) privateState.application_window_identity = { window_id: windowIdentity.window_id, bounds: windowIdentity.bounds };
+  return { observation, privateState, imageContent: image ? [image] : [] };
 }
 
-export async function revalidateApplicationWindow(ctx, {
+// An AX-only observation can bind a window without granting screenshot or point authority.
+function inspectedWindowIdentity(inspected, processId, generation) {
+  const window = inspected._machine_window_state_checked === true ? inspected._machine_window : null;
+  const bounds = normalizedWindowBounds(window?.bounds);
+  return window?.process_id === processId && window.process_generation === generation
+    && Number.isSafeInteger(window.id) && window.id > 0 && bounds
+    ? { window_id: window.id, bounds } : null;
+}
+
+async function revalidateApplicationWindow(ctx, {
   application, windowBinding, inspected, applicationProcessId, applicationProcessGeneration, timeoutSeconds, captureDeadline, context,
 }) {
   if (!windowBinding) return { windowCoherent: null, windowRevalidationError: "" };

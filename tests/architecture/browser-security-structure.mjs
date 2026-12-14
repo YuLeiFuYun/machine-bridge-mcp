@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { MAX_TOOL_RESULT_BYTES } from "../../src/local/core/tool-result.mjs";
@@ -9,24 +9,11 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
 // These source-shape checks are supplemental architecture guards. Behavior and failure semantics are tested separately.
 const localAutomationFiles = [
-  join(root, "src", "local", "automation", "app-automation.mjs"),
-  join(root, "src", "local", "automation", "app-macos-jxa.mjs"),
-  join(root, "src", "local", "automation", "browser-bridge.mjs"),
-  join(root, "src", "local", "automation", "browser-operation-service.mjs"),
-  join(root, "browser-extension", "service-worker.js"),
-  join(root, "browser-extension", "broker-auth.js"),
-  join(root, "browser-extension", "pairing-bootstrap.js"),
-  join(root, "browser-extension", "browser-error-boundary.js"),
-  join(root, "browser-extension", "browser-operation-contract.js"),
-  join(root, "browser-extension", "browser-computer-actions.js"),
-  join(root, "browser-extension", "browser-computer-observation.js"),
-  join(root, "browser-extension", "browser-operations.js"),
-  join(root, "browser-extension", "devtools-session.js"),
-  join(root, "browser-extension", "devtools-input.js"),
-  join(root, "browser-extension", "devtools-observation.js"),
-  join(root, "browser-extension", "page-automation.js"),
-  join(root, "browser-extension", "pairing.js"),
-];
+  ["src/local/automation", ".mjs"],
+  ["browser-extension", ".js"],
+].flatMap(([directory, extension]) => readdirSync(join(root, directory))
+  .filter(name => name.endsWith(extension))
+  .map(name => join(root, directory, name)));
 for (const file of localAutomationFiles) {
   const source = readFileSync(file, "utf8");
   if (/\beval\s*\(|new\s+Function\s*\(/.test(source)) {
@@ -178,8 +165,12 @@ if (!browserErrorBoundarySource.includes("__machineBridgeBrowserErrorBoundary")
     || !browserErrorBoundarySource.includes('return SAFE_EXACT.has(message) ? message : "browser operation failed"')) {
   throw new Error("browser error boundary no longer defaults unclassified exceptions to a fixed public message");
 }
-if (!browserOperationsSource.includes('files: ["page-automation.js"]')) {
-  throw new Error("browser operations module does not inject the fixed page automation module");
+const fixedPageModules = [...browserOperationsSource.matchAll(/executeScript\(\{\s*target,\s*files:\s*\[([^\]]+)\]/g)]
+  .map((match) => JSON.parse("[" + match[1] + "]").join(","));
+if (fixedPageModules.length !== 2 || new Set(fixedPageModules).size !== 2
+    || !new Set(fixedPageModules).has("page-automation.js")
+    || !new Set(fixedPageModules).has("page-automation.js,page-row.js")) {
+  throw new Error("browser operations no longer use the fixed page and scoped row renderer modules");
 }
 if (MAX_TOOL_RESULT_BYTES !== 7 * 1024 * 1024
     || !serviceWorkerSource.includes("MAX_RESULT_BYTES = 7 * 1024 * 1024")) {

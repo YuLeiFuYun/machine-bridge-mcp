@@ -1,7 +1,7 @@
-import { applyApplicationTargetGeometry } from "./computer-use-geometry.mjs";
+import { applicationWindowChanged, applyApplicationTargetGeometry } from "./computer-use-geometry.mjs";
 import { clampInt, requiredStringAllowEmpty } from "./computer-use-contracts.mjs";
 import { captureComputerUse } from "./computer-use-capture.mjs";
-import { computerActPostObservationTimeoutError, computerActRemainingTimeoutSeconds, computerActVerificationTimeoutProbe, publicPostObservationError, applicationVerificationTarget } from "./computer-use-policies.mjs";
+import { browserWaitMatched, computerActPostObservationTimeoutError, computerActRemainingTimeoutSeconds, computerActVerificationTimeoutProbe, publicPostObservationError, applicationVerificationTarget } from "./computer-use-policies.mjs";
 import { applicationProcessChanged, findPostApplicationTarget, findPostApplicationTargetBinding, requiredPrivateApplicationProcessGeneration, requiredPrivateApplicationProcessId, browserExpectationNeedsPostObservation, verifyApplicationExpectation } from "./computer-use-verification.mjs";
 import { observationDiff } from "./computer-use-observation.mjs";
 import { errorCode } from "../core/errors.mjs";
@@ -73,29 +73,34 @@ export async function verifyApplicationPostAction(ctx, {
         postCapture = captured;
         postCaptureError = "";
         observedDiff = observationDiff(beforeObservation, captured.observation, beforePrivateState, captured.privateState);
-        const processChanged = applicationProcessChanged(beforePrivateState, captured.privateState) === true;
+        const processChanged = applicationProcessChanged(beforePrivateState, captured.privateState);
+        const windowChanged = applicationWindowChanged(beforePrivateState, captured.privateState);
         let valueProbe = null;
         if (expectation.target_value_matches !== undefined) {
           const remainingValueVerificationMs = deadline.remainingMs();
           const operationValueTimeoutSeconds = computerActRemainingTimeoutSeconds(operationDeadline, 60);
           const valueTimeoutSeconds = Math.min(Math.max(1, Math.ceil(remainingValueVerificationMs / 1000)), operationValueTimeoutSeconds);
-          valueProbe = processChanged
-            ? { available: false, matched: false, reason: "application_process_changed" }
+          valueProbe = processChanged || windowChanged
+            ? { available: false, matched: false, reason: processChanged ? "application_process_changed" : "owner_window_changed" }
             : remainingValueVerificationMs <= 0 || operationValueTimeoutSeconds <= 0
               ? { available: false, matched: false, reason: "verification_deadline_elapsed" }
               : await verifyApplicationValueExpectation(
                   ctx, captured, target, args, dispatchResult, context, valueTimeoutSeconds,
                 );
         }
+        if (deadline.expired() || operationDeadline?.expired()) {
+          verificationProbe = computerActVerificationTimeoutProbe();
+          break;
+        }
         verificationProbe = verifyApplicationExpectation(
           {
-            after: captured.observation, target, expectation, diff: observedDiff,
-            processChanged: applicationProcessChanged(beforePrivateState, captured.privateState),
+            after: captured.observation, target, expectation, diff: observedDiff, inspection: captured.privateState?.application_inspection,
+            processChanged, windowChanged,
             findTarget: (verificationTarget) => findPostApplicationTarget(captured.observation, captured.privateState, verificationTarget),
             valueProbe,
           },
         );
-        if (verificationProbe.matched === true || processChanged) break;
+        if (verificationProbe.matched === true || processChanged || (windowChanged && verificationProbe.post_checks.some(check => check.reason === "owner_window_changed"))) break;
         if (expectation.target_value_matches !== undefined
             && valueProbe?.reason !== "post_target_binding_unavailable"
             && !(valueProbe?.reason === "value_readback_failed" && args.value !== undefined)) break;
@@ -128,6 +133,7 @@ export async function verifyApplicationPostAction(ctx, {
 }
 
 export async function verifyApplicationValueExpectation(ctx, postCapture, target, args, dispatchResult, context, remainingTimeoutSeconds) {
+  if (dispatchResult?.element?.sensitive === true) return { available: false, matched: false, reason: "sensitive_target" };
   if (typeof ctx.applications.verifyApplicationValue !== "function") {
     return { available: false, matched: false, reason: "value_readback_backend_unavailable" };
   }
@@ -155,9 +161,13 @@ export async function verifyApplicationValueExpectation(ctx, postCapture, target
   }, {
     owner_window_bounds: postTarget.binding.owner_window_bounds || null,
     screen_box: postTarget.binding.screen_box || null,
-  });
+  }, postCapture.privateState.application_window_identity);
   const retainedHandle = typeof dispatchResult?._machine_value_verification_handle === "string"
     ? dispatchResult._machine_value_verification_handle : "";
+  if (target?.form) {
+    Object.assign(call, target.form);
+    call.selector = { ...call.selector, role: target.element.role };
+  }
   if (retainedHandle) call.value_verification_handle = retainedHandle;
   else if (args.value !== undefined) call.value = requiredStringAllowEmpty(args.value, "value", 4000);
   else if (args.value_resource !== undefined) {
@@ -165,9 +175,13 @@ export async function verifyApplicationValueExpectation(ctx, postCapture, target
   }
   try {
     const result = await ctx.applications.verifyApplicationValue(call, context);
-    if (result?.supported !== true) return { available: false, matched: false, reason: String(result?.reason || "value_readback_unsupported") };
-    return { available: true, matched: result.matched === true, reason: "accessibility_value_compared" };
-  } catch {
+    if (result?.supported !== true || typeof result.matched !== "boolean" || (target?.form && result.stable !== true)) {
+      const reason = ["sensitive_target", "value_type_unavailable"].includes(result?.reason) ? result.reason : "value_readback_unsupported";
+      return { available: false, matched: false, reason };
+    }
+    return { available: true, matched: result.matched, reason: "accessibility_value_compared" };
+  } catch (error) {
+    if (target?.form && ["timeout", "cancelled"].includes(errorCode(error))) throw error;
     return { available: false, matched: false, reason: "value_readback_failed" };
   }
 }
@@ -198,7 +212,10 @@ export async function verifyBrowserExpectation(ctx, observation, target, expecta
       : { requested: true, matched: true, wait_matched: true, reason: "no_wait_conditions" };
   }
   try {
-    await ctx.browser.wait(waitArgs, context);
+    const result = await ctx.browser.wait(waitArgs, context);
+    if (!browserWaitMatched(result, waitArgs.tab_id)) {
+      return { requested: true, matched: false, inconclusive: true, reason: "wait_evidence_unavailable" };
+    }
     return postCheckPending
       ? { requested: true, matched: false, wait_matched: true, post_check_pending: true, reason: "post_conditions_pending" }
       : { requested: true, matched: true, wait_matched: true, reason: "wait_conditions_satisfied" };
@@ -208,6 +225,7 @@ export async function verifyBrowserExpectation(ctx, observation, target, expecta
       matched: false,
       wait_matched: false,
       post_check_pending: postCheckPending,
+      inconclusive: true,
       reason: "wait_conditions_not_observed",
       error_class: errorCode(error),
     };

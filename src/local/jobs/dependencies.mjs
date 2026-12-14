@@ -1,7 +1,9 @@
 // @ts-check
 import { join } from "node:path";
 import { isSuccessfulJobStatus } from "../../shared/mcp-task-contract.mjs";
-import { createMonotonicDeadline } from "../core/timing.mjs";
+import { BridgeError } from "../core/errors.mjs";
+import { assertTerminalJobEvidence } from "./terminal-evidence.mjs";
+import { createMonotonicDeadline, isoInstantNanoseconds } from "../core/timing.mjs";
 import { resolveManagedJobDirectory, readJson, readRequiredJson, resourceErrorClass } from "./directory.mjs";
 import { ACTIVE_JOB_STATES, isTerminalManagedJobResult, isTerminalManagedJobStatus, terminalStatusFromResult } from "./terminal-base.mjs";
 
@@ -78,7 +80,7 @@ export async function waitForManagedJobDependencies({
   const witnessById = new Map();
   for (const witness of witnesses) {
     const jobId = witness?.job_id;
-    if (typeof jobId !== "string" || !jobId || witnessById.has(jobId)) {
+    if (typeof jobId !== "string" || !jobId || witnessById.has(jobId) || !hasDependencyIdentity(witness)) {
       throw new ManagedJobDependencyError("dependency_state_invalid", "managed job dependency witness set is invalid");
     }
     witnessById.set(jobId, witness);
@@ -182,13 +184,34 @@ export function dependencyFailureDetails(error) {
 export function readManagedJobDependencyStatus(jobRoot, jobId) {
   const dir = resolveManagedJobDirectory(jobRoot, jobId);
   const status = readRequiredJson(join(dir, "status.json"), 256 * 1024, "dependency job status");
-  if (isTerminalManagedJobStatus(status?.status)) return status;
+  if (status.job_id !== jobId) return status;
+  return projectManagedJobDependencyStatus(dir, status);
+}
+
+/** @param {string} dir @param {DependencyStatus} status @returns {DependencyStatus} */
+export function projectManagedJobDependencyStatus(dir, status) {
+  if (!hasDependencyIdentity(status)) {
+    throw new BridgeError("integrity_error", "managed job dependency identity is incomplete");
+  }
+  if (managedJobDependencySucceeded(status)) {
+    assertTerminalJobEvidence(dir, status);
+    return status;
+  }
+  // Only active records have a result-first publication window. A stray result
+  // must not turn a draft or an invalid state into an executable dependency.
+  if (typeof status.status !== "string" || !ACTIVE_JOB_STATES.has(status.status)) return status;
   const result = readJson(join(dir, "result.json"), 4 * 1024 * 1024, "dependency job result");
-  if (!result) return status;
-  if (!isTerminalManagedJobResult(result, jobId)) {
-    throw new Error("managed job dependency terminal result is invalid");
+  if (result === null) return status;
+  if (!isTerminalManagedJobResult(result, status.job_id, status)) {
+    throw new BridgeError("integrity_error", "managed job dependency terminal result is invalid");
   }
   return terminalStatusFromResult(status, result, { resultPersisted: true, updatedAt: result.finished_at });
+}
+
+/** @param {DependencyStatus | DependencyWitness} value */
+function hasDependencyIdentity(value) {
+  return typeof value.plan_sha256 === "string" && /^[a-f0-9]{64}$/.test(value.plan_sha256)
+    && isoInstantNanoseconds(value.created_at) !== null;
 }
 
 /** @param {DependencyStatus | null | undefined} status @param {DependencyWitness | undefined} witness @param {string} jobId */

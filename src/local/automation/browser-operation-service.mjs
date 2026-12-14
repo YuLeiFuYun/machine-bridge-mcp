@@ -1,4 +1,6 @@
 import { browserPairingLaunchCommand, browserPairingLaunchUnavailable, browserPairingLaunchUnknown, clampInt, normalizeBrowserAction, normalizeBrowserSelector, normalizeBrowserWait, normalizeBrowserSnapshotIdentity, normalizeImageFormat, normalizeInputMode, normalizeNavigationWait, normalizeTabCommand, optionalBoolean, optionalInteger, optionalString, validateNavigationUrl, BrowserTrustedInputHealth, TRUSTED_INPUT_QUARANTINE_FALLBACK, boundedBrowserValue, normalizeMimeType, normalizeUploadFilename, optionalStringArray, prepareBrowserFormField, resolveBrowserActionValue, validateBrowserResource } from "./browser-commands.mjs";
+import { BridgeError } from "../core/errors.mjs";
+import { observeComputerRow, clickComputerRow } from "./browser-computer-row.mjs";
 import { BrowserComputerObservationService, parseBrowserScreenshot } from "./browser-observation.mjs";
 
 const MAX_SOURCE_BYTES = 4 * 1024 * 1024;
@@ -225,7 +227,16 @@ export class BrowserOperationService {
     this.authorizeTool("browser_wait");
     const params = normalizeBrowserWait(args);
     const conditionTimeoutSeconds = clampInt(args.timeout_seconds, 30, 1, 120);
-    return this.request("wait", params, conditionTimeoutSeconds + 5, context);
+    const result = await this.request("wait", params, conditionTimeoutSeconds + 5, context);
+    if (params.tabId !== null) {
+      const condition = result?.condition;
+      const ready = condition?.ready_state;
+      if (result?.ok !== true || result.tab_id !== params.tabId || condition?.matched !== true || condition.url_matched !== true
+          || (params.loadState && ready !== "complete" && !(params.loadState === "domcontentloaded" && ready === "interactive"))) {
+        throw new Error("browser wait returned incomplete or contradictory tab evidence");
+      }
+    }
+    return result;
   }
 
   async getSource(args = {}, context = {}) {
@@ -275,7 +286,9 @@ export class BrowserOperationService {
   }
 
   documentState(args = {}, context = {}) { return this.computerObservation.documentState(args, context); }
-  observeComputer(args = {}, context = {}) { return this.computerObservation.observe(args, context); }
+  observeComputer(args = {}, context = {}) {
+    return args.row_locator !== undefined ? observeComputerRow(this, args, context) : this.computerObservation.observe(args, context);
+  }
   pointAction(args = {}, context = {}) { return this.computerObservation.pointAction(args, context); }
   async backendNodeAction(args = {}, context = {}) {
     const action = args.action;
@@ -287,7 +300,69 @@ export class BrowserOperationService {
     const resolved = await resolveBrowserActionValue(args, this.readResourceText);
     return this.computerObservation.backendNodeAction({ ...args, value: resolved.value ?? undefined }, context);
   }
-  async act(args = {}, context = {}) {
+  supportsComputerRow() { return this.hasCapability("computer_row_v1"); }
+
+  supportsComputerForm() { return this.hasCapability("computer_form_field_v1"); }
+
+  hasCapability(capability) {
+    const bridge = this.bridgeStatus();
+    const capabilities = bridge?.extensionInfo?.capabilities;
+    return bridge?.extensionConnected === true && bridge.extensionReloadRequired !== true
+      && Array.isArray(capabilities) && capabilities.includes(capability);
+  }
+
+  async verifyComputerFormField(args = {}, context = {}) {
+    const { payload } = this.prepareAction(args);
+    const result = await this.computerFormField(args, payload, context, true);
+    return result.form_evidence;
+  }
+
+  async computerFormField(args, payload, context, verifyOnly) {
+    this.authorizeTool("computer_act");
+    if (!this.supportsComputerForm()) {
+      throw new BridgeError("unavailable", "verified browser form input is unavailable before dispatch", {
+        retryable: false, details: { side_effects_started: false },
+      });
+    }
+    const expectedFrameEpoch = optionalString(args.expected_frame_epoch, "expected_frame_epoch", 9000);
+    const expectedFrameUrl = optionalString(args.expected_frame_url, "expected_frame_url", 8192);
+    if (!["fill", "check", "uncheck"].includes(payload.action) || payload.inputMode !== "dom"
+        || !payload.tabId || !Number.isSafeInteger(payload.frameId) || !payload.selector?.ref
+        || !payload.expectedDocumentEpoch || !expectedFrameEpoch || !expectedFrameUrl
+        || !payload.expectedIdentity?.tag || payload.expectedIdentity.sensitive !== false
+        || payload.key || args.url || payload.waitFor !== "none" || args.value_resource !== undefined
+        || payload.expectedHistoryEntryKey || (args.timeout_seconds !== undefined
+            && (!Number.isSafeInteger(args.timeout_seconds) || args.timeout_seconds < 1))) {
+      throw new Error("verified browser form field requires a bound DOM control before dispatch");
+    }
+    const value = payload.action === "fill" ? boundedBrowserValue(args.value, "form field value") : null;
+    const seconds = clampInt(args.timeout_seconds, 15, 1, 120);
+    try {
+      const method = verifyOnly ? "verify_computer_form_field" : "computer_form_field";
+      const result = await this.request(method, {
+        ...payload, expectedFrameEpoch, expectedFrameUrl, value,
+      }, seconds, context);
+      const evidence = result?.form_evidence;
+      if (result?.ok === true && result.tab_id === payload.tabId && evidence?.supported === true
+          && typeof evidence.matched === "boolean" && typeof evidence.stable === "boolean") {
+        const confirmed = evidence.matched && evidence.stable;
+        return { ok: true, tab_id: payload.tabId, form_evidence: {
+          supported: true, matched: confirmed, stable: confirmed,
+          reason: confirmed ? "compared" : evidence.reason === "target_changed" ? "target_changed" : "not_matched",
+        } };
+      }
+    } catch {
+      // Never forward renderer/transport errors, which could quote the field value.
+    }
+    if (verifyOnly) {
+      return { ok: false, form_evidence: { supported: false, matched: false, stable: false, reason: "target_changed" } };
+    }
+    throw new BridgeError("execution_failed", "verified browser form input outcome is unknown; observe before continuing", {
+      retryable: false, details: { side_effects_started: true, effect_settlement: "unknown" },
+    });
+  }
+
+  prepareAction(args) {
     this.authorizeTool("browser_action");
     const action = normalizeBrowserAction(args.action);
     const valueActions = new Set(["fill", "type_text", "select"]);
@@ -313,6 +388,20 @@ export class BrowserOperationService {
       expectedTabUrl: optionalString(args.expected_tab_url, "expected_tab_url", 32768),
       expectedDocumentEpoch: optionalString(args.expected_document_epoch, "expected_document_epoch", 9000), expectedHistoryEntryKey: optionalString(args.expected_history_entry_key, "expected_history_entry_key", 512),
     };
+    return { action, payload, rawUrl };
+  }
+
+  clickComputerRow(args, context = {}) {
+    const { payload } = this.prepareAction(args);
+    return clickComputerRow(this, args, payload, context);
+  }
+
+  async act(args = {}, context = {}) {
+    if (["computer_row", "expected_row", "row_locator", "within_row"].some((key) => Object.hasOwn(args, key))) {
+      throw new BridgeError("invalid_request", "row bindings are private to computer snapshots");
+    }
+    const { action, payload, rawUrl } = this.prepareAction(args);
+    if (args.computer_form === true) return this.computerFormField(args, payload, context, false);
     if (!["navigate", "reload", "back", "forward"].includes(action) && payload.expectedTabUrl) throw new Error("expected_tab_url is only valid for snapshot-bound navigation actions");
     if (!["reload", "back", "forward"].includes(action) && payload.expectedDocumentEpoch) throw new Error("expected_document_epoch is only valid for snapshot-bound reload, back, or forward");
     if (!["reload", "back", "forward"].includes(action) && payload.expectedHistoryEntryKey) throw new Error("expected_history_entry_key is only valid for snapshot-bound reload, back, or forward");

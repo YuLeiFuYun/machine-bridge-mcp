@@ -45,3 +45,10 @@ export const packageName = String(packageManifest.name);
 export const packageVersion = String(packageManifest.version);
 
 export const appName = String(serverMetadata.name);
+
+/** @param {unknown} value @returns {bigint | null} */
+export function isoInstantNanoseconds(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:[0-5]\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)$/.test(value)) return null;
+  try { return Reflect.get(globalThis, "Temporal").Instant.from(value).epochNanoseconds; }
+  catch { return null; }
+}
