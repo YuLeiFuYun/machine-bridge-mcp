@@ -17,7 +17,7 @@ const REQUIRED_EXTENSION_CAPABILITIES = Object.freeze([
 export const MAX_BROWSER_MESSAGE_BYTES = 8 * 1024 * 1024;
 
 const MUTATING_BROWSER_METHODS = new Set([
-  "manage_tabs", "point_action", "backend_node_action", "action", "fill_form", "upload_files", "screenshot",
+  "manage_tabs", "point_action", "backend_node_action", "action", "computer_form_field", "computer_row_click", "fill_form", "upload_files", "screenshot",
 ]);
 
 export const browserMutatingMethods = Object.freeze([...MUTATING_BROWSER_METHODS]);

@@ -709,6 +709,11 @@ try {
   const cancelledTask = await requestTask(6943, "tasks/get", { taskId: stagedJobId });
   assert(cancelledTask.result?.status === "cancelled" && !("result" in cancelledTask.result),
     "tasks/get must obtain cancellation from the retained job");
+  const cancelledRecord = stagedCancelled.result.structuredContent;
+  assert(cancelledTask.result.createdAt === cancelledRecord.created_at
+    && cancelledTask.result.lastUpdatedAt === cancelledRecord.updated_at
+    && Date.parse(cancelledTask.result.lastUpdatedAt) >= Date.parse(cancelledRecord.finished_at),
+    "tasks/get did not preserve the recorded update of a real cancelled job");
   assert(!responses.some((item) => item.id === 7), "cancelled tool returned a late response");
 
   await writeFile(join(workspace, "AGENTS.md"), "Project prompt sentinel: preserve semantic indentation.\n", "utf8");

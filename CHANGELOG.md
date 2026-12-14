@@ -1,5 +1,24 @@
 # Changelog
 
+## 3.0.0-beta.234 - 2026-12-14
+
+- Keep macOS window-list ownership in the JavaScript for Automation bridge. Calculator window-state reads no longer crash on macOS 27.3, and observations and actions still require matching process and window identity. Give slower native target rechecks more time within the caller’s existing action deadline.
+
+## 3.0.0-beta.233 - 2026-12-14
+
+- Reject late, incomplete or wrong-history snapshots rather than authorizing input. When final form verification cannot finish, only effects independently verified in the final state remain confirmed. Keep next-target constraints after dropping oversized media and restore Set-of-Marks output types.
+- Recognize Chromium's cached pairing document URL only when it identifies the same active, cleaned loopback tab and matches the submitted bootstrap. The explicit confirmation, pinned extension and broker proof still apply.
+- Keep usable records after malformed rows or pagination metadata; preserve precise source timestamps and distinguish a known subtotal from a complete total. Scope model rankings to the selected time range, preserve source intervals across daylight-saving transitions, correct coverage end dates, fit narrow layouts and load the reporting code only for usage commands.
+- Require matching durable result evidence before treating an upstream job as successful, and use valid recorded timestamps with their full precision in Tasks. Keep file-edit near-match hints on one real, bounded candidate line.
+- Bind GitHub decisions to real backlog pages, exact content digests and CI results received within the deadline. Do not accept malformed or skipped verification as successful.
+
+- Bind Computer Use actions and target effects to the same observed window in every view, including the final macOS keyboard handoff. Start browser row lookup on a cold connection; wait read-only for actionable controls without weakening explicit dispatch. Keep snapshot-bound staged forms and next-control verification.
+- Import explicit API and ccusage daily exports without merging separate Anthropic projects or summing overlapping teams. Preserve known subtotals across time grains, recover valid JSONL records, and add strict import exit status.
+- Link bilingual offline usage filters, trend, model breakdown, and exact detail. Keep real observed periods distinct from display buckets and announce missing coverage rather than treating it as zero.
+- Share local and relay file-read window logic, emit usable next-page arguments, and preserve actual stdio task update times.
+- Require evidence that critical tests ran before writing a full-verification receipt. Bind the frozen source generation to the candidate manifest and include browser behavior in extension change checks.
+- Reject contradictory managed-job dependency records without waiting through the transient read-recovery grace.
+
 ## 3.0.0-beta.227 - 2026-12-13
 
 - Await stdio child closure before removing installed-smoke directories, including on Windows after forced shutdown. Keep the smoke failure visible if cleanup also fails.

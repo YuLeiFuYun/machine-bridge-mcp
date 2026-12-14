@@ -34,6 +34,15 @@ test("affected check selection follows transitive source imports and docs/config
   const docs = selectAffectedChecks({ ...options, changedPaths: ["docs/CLIENTS.md"] });
   const docSet = new Set(docs.selected);
   assert(docSet.has("architecture:test") && docSet.has("test:docs"));
+  const row = selectAffectedChecks({ ...options, changedPaths: ["browser-extension/page-row.js"] });
+  const checks = new Set(row.selected);
+  assert(checks.has("test:browser-unit") && checks.has("test:apps-computer"));
+  assert(row.not_selected.length, "a known injected page script should use the bounded behavior groups");
+  const mixed = selectAffectedChecks({ ...options, changedPaths: ["browser-extension/page-row.js", "src/new.mjs"] });
+  assert.deepEqual(mixed.selected, FAST_CHECK_TASKS);
+  const unknown = selectAffectedChecks({ ...options, changedPaths: ["browser-extension/new-page.js"] });
+  assert.deepEqual(unknown.selected, FAST_CHECK_TASKS);
+  assert.equal(unknown.fallback_reason, "unclassified_extension_change");
   source.set("src/local/use.mjs", "export class {");
   assert.deepEqual(selectAffectedChecks({ ...options, changedPaths: ["src/shared/value.mjs"] }).selected, FAST_CHECK_TASKS);
 });

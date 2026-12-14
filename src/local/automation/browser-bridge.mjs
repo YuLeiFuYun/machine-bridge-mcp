@@ -107,6 +107,14 @@ export class BrowserBridgeManager {
 
   backendNodeAction(args = {}, context = {}) { return this.operationService.backendNodeAction(args, context); }
 
+  clickComputerRow(args, context = {}) { return this.operationService.clickComputerRow(args, context); }
+
+  supportsComputerRow() { return this.operationService.supportsComputerRow(); }
+
+  supportsComputerForm() { return this.operationService.supportsComputerForm(); }
+
+  verifyComputerFormField(args = {}, context = {}) { return this.operationService.verifyComputerFormField(args, context); }
+
   act(args = {}, context = {}) { return this.operationService.act(args, context); }
 
   fillForm(args = {}, context = {}) { return this.operationService.fillForm(args, context); }
@@ -120,6 +128,8 @@ export class BrowserBridgeManager {
   async request(method, params, timeoutSeconds, context = {}) {
     await this.ensureStarted(context);
     this.throwIfCancelled(context);
+    if (["computer_row_click", "observe_computer_row"].includes(method) && !this.supportsComputerRow()) throw new Error("verified browser row selection unavailable before dispatch");
+    if (["computer_form_field", "verify_computer_form_field"].includes(method) && !this.supportsComputerForm()) throw new Error("verified browser form input unavailable before dispatch");
     const transport = this.server ? this.socket : this.upstream;
     if (!transport || transport.readyState !== 1 || !this.extensionConnected()) {
       throw new Error("browser extension is not connected; call pair_browser_extension after loading the packaged extension");

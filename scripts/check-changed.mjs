@@ -43,6 +43,15 @@ export function selectAffectedChecks({ root, changedPaths, files, packageScripts
     full("configuration_or_unclassified_change");
     return plan([...selected], "fast_fallback");
   }
+  // Extension injection uses ordered filenames, not import edges. Keep the
+  // reviewed renderer family explicit and fall back for other dynamic paths.
+  const extension = changed.filter(path => path.startsWith("browser-extension/"));
+  if (extension.length) {
+    if (extension.some(path => !/^browser-extension\/(?:page-(?:row|automation)|browser-(?:computer-(?:actions|observation)|operations|operation-contract)|service-worker)\.js$/.test(path))) {
+      full("unclassified_extension_change");
+      return plan([...selected], "fast_fallback");
+    }
+  }
   const reverse = new Map();
   try {
     for (const path of files.filter((name) => CODE.has(extname(name)))) {
@@ -67,6 +76,10 @@ export function selectAffectedChecks({ root, changedPaths, files, packageScripts
     if (directNodeTestFiles(task, packageScripts).some((file) => impacted.has(file))) selected.add(task);
   }
   if (changed.some((path) => path.startsWith("src/")) && selected.size === BASE_CHECKS.length) full("no_test_entrypoint_reached");
+  if (extension.length) {
+    selected.add("test:browser-unit");
+    selected.add("test:apps-computer");
+  }
   if (changed.some((path) => /^(?:src|browser-extension|bin)\//.test(path))) {
     selected.add("components-doc:check");
   }

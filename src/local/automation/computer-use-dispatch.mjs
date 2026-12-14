@@ -1,11 +1,18 @@
 import { createHash } from "node:crypto";
 import { BROWSER_DOCUMENT_BOUND_TARGETLESS_ACTIONS, applicationScreenshotError, applicationTargetGeometryMatches, applicationTargetHasGeometry, applicationTargetInspection, applicationWindowBinding, applyApplicationTargetGeometry, browserObservationSemanticEpoch, currentApplicationSemanticPointCandidates, enforceBrowserHistoryDocumentPreflight, privateBrowserHistoryEntryKey, sameApplicationWindowBinding, sameApplicationWindowIdentity, sameVisualViewport, staleSnapshot } from "./computer-use-geometry.mjs";
-import { browserScrollDelta, clampInt, normalizeInputMode, normalizeNavigationWait, requiredResource, requiredString, requiredStringAllowEmpty, APPLICATION_OPERATION_REASON, applicationOperationReason } from "./computer-use-contracts.mjs";
-import { requiredComputerActRemainingTimeoutSeconds, validateApplicationInspectionEvidence } from "./computer-use-policies.mjs";
+import { isUnknownOutcomeError, browserScrollDelta, clampInt, normalizeInputMode, normalizeNavigationWait, requiredResource, requiredString, requiredStringAllowEmpty, APPLICATION_OPERATION_REASON, applicationOperationReason } from "./computer-use-contracts.mjs";
+import { applicationTargetStateContinues, browserWaitMatched, requiredComputerActRemainingTimeoutSeconds, validateApplicationInspectionEvidence } from "./computer-use-policies.mjs";
 import { applicationProcessIdentityError, applicationProcessIdentityMatches, applicationVisualDispatchError, browserSnapshotDispatchError, browserSnapshotIdentity, findApplicationMatch, requiredPrivateApplicationProcessGeneration, requiredPrivateApplicationProcessId, trySnapshotBoundBackendAction } from "./computer-use-verification.mjs";
 import { BridgeError, errorCode } from "../core/errors.mjs";
 
 export const BROWSER_TARGETLESS_ACTIONS = new Set(["navigate", "reload", "back", "forward"]);
+
+function checkHistoryAnchor(target, privateState, currentDocument) {
+  if (target?.kind === "ref" && privateState?.browser_history_entry_key
+      && privateBrowserHistoryEntryKey(currentDocument?._machine_history_entry_key) !== privateState.browser_history_entry_key) {
+    throw staleSnapshot("browser history entry changed before input");
+  }
+}
 
 export async function preflightBrowserTarget(ctx, observation, privateState, action, target, context, actionDeadline = null) {
   const tabs = await ctx.browser.listTabs({
@@ -27,6 +34,9 @@ export async function preflightBrowserTarget(ctx, observation, privateState, act
         tab_id: observation.target.tab_id,
         timeout_seconds: documentStateTimeoutSeconds,
       }, context);
+      if (currentDocument && (currentDocument.tab_id !== observation.target.tab_id || currentDocument.url !== snapshotUrl)) {
+        throw staleSnapshot("browser document identity no longer matches the observed tab");
+      }
       if (currentDocument?.document_epoch !== undefined && currentDocument?.document_epoch !== null
           && (typeof currentDocument.document_epoch !== "string" || currentDocument.document_epoch !== semanticEpoch)) {
         throw staleSnapshot("browser document was replaced after the snapshot");
@@ -39,17 +49,22 @@ export async function preflightBrowserTarget(ctx, observation, privateState, act
   enforceBrowserHistoryDocumentPreflight(
     action, semanticEpoch, privateBrowserHistoryEntryKey(privateState?.browser_history_entry_key), currentDocument, documentStateError,
   );
+  if (target && (!semanticEpoch || !currentDocument?.document_epoch)) {
+    throw new BridgeError("unavailable", "cannot validate the browser document before input; observe again", {
+      details: {
+        reason: target.kind === "point" ? "visual_preflight_unavailable" : "browser_document_preflight_unavailable",
+        ...(documentStateError ? { error_class: errorCode(documentStateError) } : {}),
+      },
+    });
+  }
+  checkHistoryAnchor(target, privateState, currentDocument);
   if (target?.kind === "point") {
-    if (!currentDocument) {
-      throw new BridgeError("unavailable", "cannot validate the visual snapshot before point dispatch; observe again or use a semantic ref", {
-        details: { reason: "visual_preflight_unavailable", ...(documentStateError ? { error_class: errorCode(documentStateError) } : {}) },
-      });
-    }
     if (!sameVisualViewport(target.viewport, currentDocument.viewport)) throw staleSnapshot("browser viewport changed after the screenshot");
   } else if (target) {
     const targetWaitTimeoutSeconds = requiredComputerActRemainingTimeoutSeconds(actionDeadline, 1);
+    let result;
     try {
-      await ctx.browser.wait({
+      result = await ctx.browser.wait({
         tab_id: observation.target.tab_id,
         frame_id: target.frame_id,
         selector: { ref: target.ref },
@@ -59,6 +74,7 @@ export async function preflightBrowserTarget(ctx, observation, privateState, act
     } catch {
       throw staleSnapshot("browser target ref is no longer attached");
     }
+    if (!browserWaitMatched(result, observation.target.tab_id)) throw staleSnapshot("browser target ref could not be verified");
   }
 }
 
@@ -123,8 +139,8 @@ export async function preflightApplicationSemanticPoint(
     throw staleSnapshot("application process instance changed during semantic point preflight");
   }
   const matched = findApplicationMatch(current.elements, semantic.selector, semantic.occurrence);
-  if (!matched) {
-    throw staleSnapshot("application semantic point target is no longer present with the observed identity");
+  if (!matched || !applicationTargetStateContinues("click", semantic, matched)) {
+    throw staleSnapshot("application semantic point target identity or input state changed");
   }
   if (!applicationTargetGeometryMatches(matched, target)) {
     throw staleSnapshot("application semantic point target window or geometry changed before dispatch");
@@ -149,6 +165,31 @@ export async function preflightApplicationSemanticPoint(
   }
 }
 
+async function dispatchBrowserPoint(ctx, observation, target, args, context, gesture) {
+  try {
+    return await ctx.browser.pointAction({
+      ...gesture,
+      tab_id: observation.target.tab_id,
+      normalized_x: target.normalized_x,
+      normalized_y: target.normalized_y,
+      document_epoch: browserObservationSemanticEpoch(observation),
+      viewport: target.viewport,
+      screenshot_sha256: target.screenshot_sha256,
+      screenshot_format: target.screenshot_format,
+      screenshot_quality: target.screenshot_quality,
+      timeout_seconds: clampInt(args.timeout_seconds, 30, 1, 60),
+    }, context);
+  } catch (error) {
+    if (isUnknownOutcomeError("browser", error)) throw error;
+    const message = String(error?.message || error);
+    if (message.includes("visual_snapshot_changed_before_dispatch")
+        || message.includes("visual snapshot changed before trusted input; observe again")) {
+      throw staleSnapshot("browser screenshot changed after the visual snapshot");
+    }
+    throw error;
+  }
+}
+
 export async function dispatchBrowserDrag(ctx, observation, target, destination, args, context) {
   const inputMode = normalizeInputMode(args.input_mode);
   if (inputMode === "dom") throw new BridgeError("invalid_request", "snapshot-bound drag requires trusted browser input");
@@ -156,29 +197,9 @@ export async function dispatchBrowserDrag(ctx, observation, target, destination,
     throw new BridgeError("invalid_request", "wait_for is not supported for drag; use expect.* post-conditions instead");
   }
   if (target?.kind === "point") {
-    try {
-      return await ctx.browser.pointAction({
-        tab_id: observation.target.tab_id,
-        action: "drag",
-        normalized_x: target.normalized_x,
-        normalized_y: target.normalized_y,
-        destination_normalized_x: destination.normalized_x,
-        destination_normalized_y: destination.normalized_y,
-        document_epoch: browserObservationSemanticEpoch(observation),
-        viewport: target.viewport,
-        screenshot_sha256: target.screenshot_sha256,
-        screenshot_format: target.screenshot_format,
-        screenshot_quality: target.screenshot_quality,
-        timeout_seconds: clampInt(args.timeout_seconds, 30, 1, 60),
-      }, context);
-    } catch (error) {
-      const message = String(error?.message || error);
-      if (message.includes("visual_snapshot_changed_before_dispatch")
-          || message.includes("visual snapshot changed before trusted input; observe again")) {
-        throw staleSnapshot("browser screenshot changed after the visual snapshot");
-      }
-      throw error;
-    }
+    return dispatchBrowserPoint(ctx, observation, target, args, context, {
+      action: "drag", destination_normalized_x: destination.normalized_x, destination_normalized_y: destination.normalized_y,
+    });
   }
   if (!target?.trusted_binding || !destination?.trusted_binding) {
     throw new BridgeError("unavailable", "snapshot-bound ref drag requires trusted backend bindings for both endpoints; observe with a screenshot and use point targets if needed", {
@@ -205,12 +226,13 @@ export async function dispatchBrowserDrag(ctx, observation, target, destination,
       timeout_seconds: clampInt(args.timeout_seconds, 30, 1, 60),
     }, context);
   } catch (error) {
+    if (isUnknownOutcomeError("browser", error)) throw error;
     const message = String(error?.message || error);
     if (message.includes("snapshot backend target changed before trusted input; observe again")
         || message.includes("snapshot_backend_target_changed_before_dispatch")) {
       throw staleSnapshot("browser drag endpoint identity changed before trusted input");
     }
-    if (message.includes("outcome is unknown") || message.includes("partially dispatched")) throw error;
+
     throw new BridgeError("unavailable", "snapshot-bound trusted drag is unavailable before dispatch", {
       cause: error instanceof Error ? error : undefined,
       details: { reason: "snapshot_backend_drag_unavailable" },
@@ -228,29 +250,7 @@ export async function dispatchBrowserScroll(ctx, observation, target, args, cont
   const deltaY = browserScrollDelta(args.delta_y, "delta_y");
   if (deltaX === 0 && deltaY === 0) throw new BridgeError("invalid_request", "browser scroll requires a non-zero delta_x or delta_y");
   if (target?.kind === "point") {
-    try {
-      return await ctx.browser.pointAction({
-        tab_id: observation.target.tab_id,
-        action: "scroll",
-        normalized_x: target.normalized_x,
-        normalized_y: target.normalized_y,
-        delta_x: deltaX,
-        delta_y: deltaY,
-        document_epoch: browserObservationSemanticEpoch(observation),
-        viewport: target.viewport,
-        screenshot_sha256: target.screenshot_sha256,
-        screenshot_format: target.screenshot_format,
-        screenshot_quality: target.screenshot_quality,
-        timeout_seconds: clampInt(args.timeout_seconds, 30, 1, 60),
-      }, context);
-    } catch (error) {
-      const message = String(error?.message || error);
-      if (message.includes("visual_snapshot_changed_before_dispatch")
-          || message.includes("visual snapshot changed before trusted input; observe again")) {
-        throw staleSnapshot("browser screenshot changed after the visual snapshot");
-      }
-      throw error;
-    }
+    return dispatchBrowserPoint(ctx, observation, target, args, context, { action: "scroll", delta_x: deltaX, delta_y: deltaY });
   }
   if (!target?.trusted_binding) {
     throw new BridgeError("unavailable", "snapshot-bound ref scroll requires a trusted backend binding; observe with a screenshot and use a point target if needed", {
@@ -273,12 +273,13 @@ export async function dispatchBrowserScroll(ctx, observation, target, args, cont
       timeout_seconds: clampInt(args.timeout_seconds, 30, 1, 60),
     }, context);
   } catch (error) {
+    if (isUnknownOutcomeError("browser", error)) throw error;
     const message = String(error?.message || error);
     if (message.includes("snapshot backend target changed before trusted input; observe again")
         || message.includes("snapshot_backend_target_changed_before_dispatch")) {
       throw staleSnapshot("browser scroll anchor identity changed before trusted input");
     }
-    if (message.includes("outcome is unknown") || message.includes("partially dispatched")) throw error;
+
     throw new BridgeError("unavailable", "snapshot-bound trusted scroll is unavailable before dispatch", {
       cause: error instanceof Error ? error : undefined,
       details: { reason: "snapshot_backend_scroll_unavailable" },
@@ -295,27 +296,7 @@ export async function dispatchBrowserAction(ctx, observation, privateState, acti
     if (normalizeNavigationWait(args.wait_for) !== "none") {
       throw new BridgeError("invalid_request", "wait_for is not supported for visual point dispatch; use expect.load_state or another post-condition");
     }
-    try {
-      return await ctx.browser.pointAction({
-        tab_id: observation.target.tab_id,
-        action,
-        normalized_x: target.normalized_x,
-        normalized_y: target.normalized_y,
-        document_epoch: browserObservationSemanticEpoch(observation),
-        viewport: target.viewport,
-        screenshot_sha256: target.screenshot_sha256,
-        screenshot_format: target.screenshot_format,
-        screenshot_quality: target.screenshot_quality,
-        timeout_seconds: clampInt(args.timeout_seconds, 30, 1, 60),
-      }, context);
-    } catch (error) {
-      const message = String(error?.message || error);
-      if (message.includes("visual_snapshot_changed_before_dispatch")
-          || message.includes("visual snapshot changed before trusted input; observe again")) {
-        throw staleSnapshot("browser screenshot changed after the visual snapshot");
-      }
-      throw error;
-    }
+    return dispatchBrowserPoint(ctx, observation, target, args, context, { action });
   }
   const inputMode = normalizeInputMode(args.input_mode);
   const navigationWait = normalizeNavigationWait(args.wait_for);
@@ -329,11 +310,12 @@ export async function dispatchBrowserAction(ctx, observation, privateState, acti
     inputMode,
     navigationWait,
   });
-  if (boundResult) return boundResult;
+  if (boundResult) return boundResult.result;
+  ctx.throwIfCancelled(context);
   const call = {
     tab_id: observation.target.tab_id,
     action,
-    timeout_seconds: clampInt(args.timeout_seconds, 30, 1, 60),
+    timeout_seconds: requiredComputerActRemainingTimeoutSeconds(args.actionDeadline, args.timeout_seconds),
     wait_for: navigationWait,
     input_mode: inputMode,
     element_timeout_seconds: clampInt(args.element_timeout_seconds, 10, 1, 60),
@@ -342,6 +324,12 @@ export async function dispatchBrowserAction(ctx, observation, privateState, acti
     call.frame_id = target.frame_id;
     call.selector = { ref: target.ref };
     call.expected_ref_identity = browserSnapshotIdentity(target.element);
+    if (target.form) Object.assign(call, target.form);
+    const row = privateState?.row;
+    if (row) Object.assign(call, {
+      computer_row: true, expected_row: { ...row.guard }, expected_tab_url: row.url, expected_frame_url: row.url,
+      expected_document_epoch: row.epoch, expected_frame_epoch: row.epoch,
+    });
   }
   if (BROWSER_TARGETLESS_ACTIONS.has(action)) {
     const expectedTabUrl = typeof observation.target?.url === "string" ? observation.target.url : "";
@@ -358,7 +346,13 @@ export async function dispatchBrowserAction(ctx, observation, privateState, acti
   if (args.value_resource !== undefined) call.value_resource = requiredResource(args.value_resource);
   if (args.key !== undefined) call.key = requiredString(args.key, "key", 100);
   try {
-    return await ctx.browser.act(call, context);
+    if (privateState?.row) return await ctx.browser.clickComputerRow(call, context);
+    const result = await ctx.browser.act(call, context);
+    // Navigation returns tab metadata rather than the renderer's action envelope.
+    if (BROWSER_TARGETLESS_ACTIONS.has(action) && result?.ok === undefined && typeof result?.tab_metadata_verified === "boolean") {
+      return { ...result, ok: true };
+    }
+    return result;
   } catch (error) {
     throw browserSnapshotDispatchError(error);
   }
@@ -427,7 +421,7 @@ export async function dispatchApplicationAction(ctx, observation, privateState, 
         timeout_seconds: clampInt(args.timeout_seconds, 30, 1, 60),
         include_menus: inspection.include_menus,
         max_depth: inspection.max_depth,
-      }, target);
+      }, target, target.window_binding);
       const result = await operateApplicationBound(ctx, call, context);
       return {
         ...result,
@@ -471,13 +465,17 @@ export async function dispatchApplicationAction(ctx, observation, privateState, 
     max_depth: inspection.max_depth,
   };
   if (target) call.selector = target.occurrence > 0 ? { ...target.selector, index: target.occurrence } : target.selector;
+  if (target?.form) {
+    Object.assign(call, target.form);
+    call.selector = { ...call.selector, role: target.element.role };
+  }
   if (args.value !== undefined) call.value = requiredStringAllowEmpty(args.value, "value", 4000);
   if (args.value_resource !== undefined) call.value_resource = requiredResource(args.value_resource);
   if (args.key !== undefined) call.key = requiredString(args.key, "key", 100);
   if (action === "set_value" && args.value_resource !== undefined && target?.element?.sensitive !== true) {
     call.retain_value_verification = true;
   }
-  return operateApplicationBound(ctx, applyApplicationTargetGeometry(call, target), context);
+  return operateApplicationBound(ctx, applyApplicationTargetGeometry(call, target, privateState.application_window_identity), context);
 }
 
 export async function operateApplicationBound(ctx, call, context) {

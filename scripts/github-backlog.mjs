@@ -107,12 +107,17 @@ function boundedTitle(value) {
 
 function pagedJson(text, label) {
   let pages;
-  try { pages = JSON.parse(text || "[]"); }
+  try { pages = JSON.parse(text); }
   catch (error) { throw new Error(`${label} response was not valid JSON: ${error.message}`); }
-  if (!Array.isArray(pages) || pages.some((page) => !Array.isArray(page))) {
+  // Even a repository without issues returns one page: [[]].
+  if (!Array.isArray(pages) || !pages.length || pages.some((page) => !Array.isArray(page))) {
     throw new Error(`${label} response was not a slurped page array`);
   }
-  return pages.flat();
+  const rows = pages.flat();
+  if (rows.some(row => !Number.isSafeInteger(row?.number) || row.number < 1)) {
+    throw new Error(`${label} response contained an invalid item number`);
+  }
+  return rows;
 }
 
 function output(run, command, args, cwd) {

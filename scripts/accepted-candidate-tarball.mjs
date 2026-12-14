@@ -130,6 +130,7 @@ function rematerializeAcceptedCandidate(root, acceptance, stagingRoot, options) 
     throw new Error("exact npm publication requires current local candidate acceptance");
   }
   const retained = acceptance[ticket]?.(root, options.npmCli);
+  const generation = retained?.generation ?? captureVerifiedSourceGeneration(root);
   if (retained) assertGeneration(root, retained.generation);
   const materializedRoot = retained ? null : mkdtempSync(join(stagingRoot, "materialized-"));
   let packRecord = retained?.packed;
@@ -148,11 +149,13 @@ function rematerializeAcceptedCandidate(root, acceptance, stagingRoot, options) 
     throw new Error("rematerialized accepted candidate promotion digest does not match the acceptance record");
   }
   const bytes = retained?.bytes || verifyTarball(join(materializedRoot, metadata.filename), acceptance.metadata);
+  assertGeneration(root, generation);
   const manifest = validateCandidateManifest({
     schema_version: CANDIDATE_MANIFEST_SCHEMA_VERSION,
     result: "pending",
     ...metadata,
     promotion_content_sha256: promotionDigest,
+    source_generation_sha256: generation,
     prepared_at: new Date().toISOString(),
   }, {
     packageName: acceptance.metadata.package_name,

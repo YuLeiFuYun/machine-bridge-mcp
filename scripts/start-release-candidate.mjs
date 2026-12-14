@@ -13,7 +13,8 @@ import { verifyTarball } from "./release-acceptance.mjs";
 import { parseReleaseVersion } from "./release-channel.mjs";
 import { discoverForegroundDaemonRecovery } from "./foreground-daemon-recovery.mjs";
 import { assertPersistentActivationExecutionSurface, persistentActivationSpawnOptions, persistentCandidateFailureMessage, preflightPersistentActivationWorkerAuth, validateActivationRecoveryPayload } from "./persistent-activation-process.mjs";
-import { assertCandidateMatchesCurrentSource, validateCandidateManifest } from "./release-candidate-manifest.mjs";
+import { captureVerifiedSourceGeneration } from "./verification-state.mjs";
+import { assertCandidateGeneration, assertCandidateMatchesCurrentSource, validateCandidateManifest } from "./release-candidate-manifest.mjs";
 import { computePromotionContentDigest } from "./promotion-digest.mjs";
 import { createHardenedNpmSession, resolveNpmGlobalPrefix, settleHardenedNpmSession } from "./lib/npm.mjs";
 import { nestedNpmEnvironment } from "../src/local/deploy/npm.mjs";
@@ -51,6 +52,7 @@ try {
     packageVersion: currentPackage.version,
     promotionDigest: computePromotionContentDigest(root, { npmCli: sourceNpmCli }),
   });
+  assertCandidateGeneration(manifest, captureVerifiedSourceGeneration(root));
   const tarball = join(candidateDirectory, manifest.filename);
   verifyTarball(tarball, manifest);
   if (!installOnly && !allowWorkerDeploy) {

@@ -5,15 +5,19 @@ import { lstat, open, stat } from "node:fs/promises";
 import path, { basename, resolve } from "node:path";
 import { directoryEntriesWithMetadata, filesystemIdentity, sameFilesystemIdentity, openDirectoryIfExists, pathEntryIfExists } from "../core/filesystem-identity.mjs";
 import { BridgeError } from "../core/errors.mjs";
-import { formatNumberedSlice, hostedFileReadLimits, hostedFileReadResult } from "../core/operation-risk.mjs";
+import { findNearMiss, readFileWindow } from "./workspace-read-window.mjs";
 import { applyUpdateHunks, MAX_PATCH_BYTES, parsePatchEnvelope, patchWorkBudget } from "../core/patch.mjs";
-import { clampInteger } from "../../shared/numbers.mjs";
+import relayContract from "../../shared/relay-contract.json" with { type: "json" };
 import { searchWorkspaceText } from "./workspace-search.mjs";
 import { assertNoResolvedPatchCollisions as assertResolvedPatchCollisions, atomicWriteText as commitAtomicText, commitPatchTransaction as commitPatchOperations, sha256 } from "./workspace-transaction.mjs";
 
 export { assertNoResolvedPatchCollisions, sha256 } from "./workspace-transaction.mjs";
 
 export const MAX_WRITE_BYTES = MAX_PATCH_BYTES;
+
+const LOCAL_READ = { maximumBytes: MAX_WRITE_BYTES, defaultBytes: 1024 * 1024 };
+const relayBytes = relayContract.maximumHostedReadFileResultBytes;
+const RELAY_READ = { maximumBytes: relayBytes, defaultBytes: relayBytes, resultBytes: relayBytes };
 
 const MAX_DIRECTORY_ENTRIES = 10_000;
 
@@ -266,56 +270,8 @@ export class WorkspaceFileService {
     const { buffer, info } = await readBoundedFile(full, MAX_WRITE_BYTES, "readable text file", { allowMultipleLinks });
     const content = decodeUtf8(buffer);
     this.throwIfCancelled(context);
-    const hostedLimits = hostedFileReadLimits(context);
-    const maxBytes = clampInteger(args.max_bytes, hostedLimits?.defaultContentBytes ?? 1024 * 1024, 1, hostedLimits?.maximumContentBytes ?? MAX_WRITE_BYTES);
-    const startLine = args.start_line === undefined ? 1 : clampInteger(args.start_line, 1, 1, Number.MAX_SAFE_INTEGER);
-    const lineStarts = [0];
-    for (let index = 0; index < content.length; index += 1) {
-      if (content[index] === "\n" && index + 1 < content.length) lineStarts.push(index + 1);
-    }
-    const totalLines = lineStarts.length;
-    const endLine = args.end_line === undefined ? totalLines : clampInteger(args.end_line, totalLines, 1, Number.MAX_SAFE_INTEGER);
-    if (endLine < startLine) throw new BridgeError("invalid_request", "end_line must be greater than or equal to start_line", { details: { reason: "invalid_line_range" } });
-    if (startLine > totalLines) throw new BridgeError("invalid_request", `start_line exceeds total lines (${startLine} > ${totalLines})`, { details: { reason: "line_out_of_range", total_lines: totalLines } });
-    const automaticWindow = args.end_line === undefined;
-    let selectedEnd = Math.min(endLine, totalLines);
-    const withLineNumbers = args.with_line_numbers === true;
     const base = { path: this.displayPath(full, context), size: Number(info.size), sha256: sha256(content) };
-    const hostedResult = hostedFileReadResult({
-      context, base, content, lineStarts, startLine, selectedEnd, totalLines, maxContentBytes: maxBytes,
-      automatic: automaticWindow, withLineNumbers,
-    });
-    if (hostedResult) return hostedResult;
-    const selectedStartOffset = lineStarts[startLine - 1];
-    const renderSlice = (end) => {
-      const raw = content.slice(selectedStartOffset, end < totalLines ? lineStarts[end] : content.length);
-      return withLineNumbers ? formatNumberedSlice(raw, startLine, end) : raw;
-    };
-    const bytesThrough = (end) => Buffer.byteLength(renderSlice(end));
-    // An omitted end_line means "show me this file", not "fail if it is large". Shrink to the
-    // largest line boundary that fits and report where to continue; only a single line larger
-    // than the budget is a real limit error.
-    let truncated = false;
-    if (automaticWindow && bytesThrough(selectedEnd) > maxBytes) {
-      let low = startLine;
-      let high = selectedEnd;
-      while (low < high) {
-        const middle = Math.ceil((low + high) / 2);
-        if (bytesThrough(middle) <= maxBytes) low = middle; else high = middle - 1;
-      }
-      selectedEnd = low;
-      truncated = true;
-    }
-    const returnedContent = renderSlice(selectedEnd);
-    const selectedBytes = Buffer.byteLength(returnedContent);
-    if (selectedBytes > maxBytes) throw new BridgeError("limit_exceeded", `selected content exceeds max_bytes (${selectedBytes} > ${maxBytes})`, { details: { reason: "read_limit", selected_bytes: selectedBytes, maximum_bytes: maxBytes } });
-    const result = { ...base, content: returnedContent, start_line: startLine, end_line: selectedEnd, total_lines: totalLines, complete: startLine === 1 && selectedEnd === totalLines, truncated, ...(truncated ? { next_start_line: selectedEnd + 1, next_action_affordance: { action: "read_file", path: args.path, start_line: selectedEnd + 1, end_line: Math.min(selectedEnd + 300, totalLines) } } : {}) };
-    if (totalLines > 300 && (selectedEnd < totalLines || args.end_line === undefined)) {
-      result.pagination_guidance = selectedEnd < totalLines
-        ? `File has ${totalLines} lines. To read subsequent lines, specify start_line=${selectedEnd + 1} and end_line=${Math.min(selectedEnd + 300, totalLines)}.`
-        : `Large file (${totalLines} lines). For better token efficiency and focus, use start_line and end_line to inspect specific windows.`;
-    }
-    return result;
+    return readFileWindow(buffer, base, args, context?.authority?.origin === "relay" ? RELAY_READ : LOCAL_READ);
   }
 
   async viewImage(args, context = {}) {
@@ -660,28 +616,6 @@ function countOccurrences(content, needle) {
     offset += needle.length;
   }
   return count;
-}
-
-function findNearMiss(current, oldText) {
-  const oldLines = oldText.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-  if (oldLines.length === 0) return null;
-  const firstOldLine = oldLines[0];
-  const fileLines = current.split(/\r?\n/);
-  for (let i = 0; i < fileLines.length; i += 1) {
-    const trimmed = fileLines[i].trim();
-    if (!trimmed) continue;
-    if (trimmed === firstOldLine || (firstOldLine.length > 5 && (trimmed.includes(firstOldLine) || firstOldLine.includes(trimmed)))) {
-      const start = Math.max(1, i + 1);
-      const end = Math.min(fileLines.length, i + oldLines.length + 1);
-      const snippet = formatNumberedSlice(fileLines.slice(start - 1, end).join("\n"), start, end);
-      return {
-        hint: `Exact match failed. Closest match found around line ${start}-${end}. Check indentation, whitespace, or line endings.`,
-        candidate_lines: { start, end },
-        candidate_snippet: snippet,
-      };
-    }
-  }
-  return null;
 }
 
 function detectImageMime(buffer) {

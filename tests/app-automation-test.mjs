@@ -448,6 +448,31 @@ try {
   assert(unfocusedKeyboardDispatches === 0,
     "application keyboard native helper ran even though AX focus preparation was not confirmed");
 
+  const boundKeys = new AppAutomationManager({
+    platform: "darwin", authorizeTool() {},
+    runProcess: async () => ({ code: 0, stdout: JSON.stringify({
+      ok: true, process_id: 987, process_generation: "gen-987", element: { focused: true },
+    }) }),
+    backgroundInputService: {
+      async keystroke() { throw new Error("unexpected text"); },
+      async keyPress(args) {
+        keyboardCalls.push({ action: "bound", args });
+        throw new BridgeError("unavailable", "front_window_changed_before_dispatch", { details: { side_effects_started: false } });
+      },
+    },
+  });
+  const beforeKey = keyboardCalls.length;
+  const uncertain = await boundKeys.operateApplication({
+    application: "Example", selector: { identifier: "save" }, action: "key_press", key: "Tab",
+    expected_window_id: 321, expected_window_bounds: { x: 10, y: 20, width: 640, height: 480 },
+    expected_process_id: 987, expected_process_generation: "gen-987",
+  }).catch(error => error);
+  const sent = keyboardCalls.at(-1).args;
+  assert(uncertain.retryable === false && uncertain.details?.side_effects_started !== false
+    && /outcome is unknown/u.test(uncertain.message), "successful AX focus cannot be treated as no dispatch");
+  assert(keyboardCalls.length === beforeKey + 1 && sent.window_id === 321 && sent.window_x === 10 && sent.window_y === 20
+    && sent.window_width === 640 && sent.window_height === 480, "bound keyboard handoff lost window identity or replayed");
+
   let lostJxaOptions = null;
   let lostJxaAllowFailure = null;
   const lostJxa = new AppAutomationManager({

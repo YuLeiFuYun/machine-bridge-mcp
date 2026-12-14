@@ -24,7 +24,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     sender?.id !== chrome.runtime.id
     || sender?.frameId !== 0
     || sender?.tab?.active !== true
-    || !browserBrokerAuth().parsePairingPage(sender?.url)
+    || !browserBrokerAuth().samePairingDocument(sender?.url, sender?.tab?.url, message.port, message.grant)
   ) {
     sendResponse({ ok: false, error: "untrusted_pairing_sender" });
     return false;
@@ -275,7 +275,7 @@ async function handleMessage(ws, raw, onReady = () => {}) {
       version: manifest.version_name || manifest.version,
       extension_id: chrome.runtime.id,
       capabilities: ["semantic_snapshot_refs", "actionability_waits", "trusted_input", "tab_management", "explicit_waits",
-        "cdp_accessibility_snapshot", "cdp_surface_screenshot", "computer_observation_v1", "backend_node_trusted_input"],
+        "cdp_accessibility_snapshot", "cdp_surface_screenshot", "computer_observation_v1", "backend_node_trusted_input", "computer_form_field_v1", "computer_row_v1"],
     }));
     if (!helloSent) closeSocketQuietly(ws, 1011, "browser extension hello failed");
     return;

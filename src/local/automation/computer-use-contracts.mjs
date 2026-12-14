@@ -112,6 +112,9 @@ export function validateObserveArgs(surface, args) {
 
 /** @param {string} surface @param {string} action @param {ComputerArgs} args */
 export function validateSurfaceActionArgs(surface, action, args) {
+  if (Object.hasOwn(args, "mode") || Object.hasOwn(args, "fields")) {
+    throw new BridgeError("invalid_request", "mode and fields require action=form");
+  }
   if (args.value !== undefined && args.value_resource !== undefined) {
     throw new BridgeError("invalid_request", "value and value_resource are mutually exclusive");
   }
@@ -422,10 +425,17 @@ const UNKNOWN_MUTATION_ERROR_PREFIXES = Object.freeze([
  * @template T
  * @param {string} surface
  * @param {() => Promise<T>} dispatch
+ * @param {number} [tabId]
  */
-export async function settleComputerUseDispatch(surface, dispatch) {
+export async function settleComputerUseDispatch(surface, dispatch, tabId) {
   try {
-    return { dispatchStatus: "completed", dispatchResult: await dispatch(), dispatchError: "" };
+    const dispatchResult = await dispatch();
+    const evidence = /** @type {Record<string, unknown>} */ (dispatchResult);
+    if (!evidence || typeof evidence !== "object" || Array.isArray(evidence)
+        || evidence.ok !== true || (tabId !== undefined && evidence.tab_id !== tabId)) {
+      return { dispatchStatus: "unknown", dispatchResult: null, dispatchError: publicUnknownOutcomeError(surface, null) };
+    }
+    return { dispatchStatus: "completed", dispatchResult, dispatchError: "" };
   } catch (error) {
     if (!isUnknownOutcomeError(surface, error)) throw error;
     return { dispatchStatus: "unknown", dispatchResult: null, dispatchError: publicUnknownOutcomeError(surface, error) };
@@ -433,12 +443,12 @@ export async function settleComputerUseDispatch(surface, dispatch) {
 }
 
 /** @param {string} surface @param {unknown} error */
-function isUnknownOutcomeError(surface, error) {
+export function isUnknownOutcomeError(surface, error) {
   if (surface === "application") {
     return applicationOperationReason(error) === APPLICATION_OPERATION_REASON.INPUT_OUTCOME_UNKNOWN;
   }
   const settlement = error instanceof BridgeError ? error.details?.effect_settlement : undefined;
-  if (settlement === "unknown" || settlement === "pending") return true;
+  if (settlement === "unknown" || settlement === "pending" || settlement === "applied") return true;
   const message = (error instanceof Error ? error.message : String(error ?? "")).toLowerCase();
   return UNKNOWN_MUTATION_ERROR_PREFIXES.some((prefix) => message.startsWith(prefix));
 }

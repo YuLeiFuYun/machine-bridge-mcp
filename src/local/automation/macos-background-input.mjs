@@ -84,16 +84,12 @@ export class MacosBackgroundInputService {
       operation: "click",
       pid: positiveInteger(args.pid, "pid"),
       process_generation: requiredProcessGeneration(args.process_generation),
-      window_id: positiveInteger(args.window_id, "window_id"),
+      ...nativeWindow(args),
       screen_x: finiteNumber(args.screen_x, "screen_x"),
       screen_y: finiteNumber(args.screen_y, "screen_y"),
       local_x: nonNegativeFinite(args.local_x, "local_x"),
       local_y: nonNegativeFinite(args.local_y, "local_y"),
       ...(clickCount === 1 ? {} : { click_count: clickCount }),
-      window_x: finiteNumber(args.window_x, "window_x"),
-      window_y: finiteNumber(args.window_y, "window_y"),
-      window_width: positiveFinite(args.window_width, "window_width"),
-      window_height: positiveFinite(args.window_height, "window_height"),
     };
     const result = await this.runHelper(payload, boundedTimeout(args.timeout_seconds), context, { mutating: true });
     return requireVisualSettlement(result);
@@ -107,7 +103,7 @@ export class MacosBackgroundInputService {
       operation: "drag",
       pid: positiveInteger(args.pid, "pid"),
       process_generation: requiredProcessGeneration(args.process_generation),
-      window_id: positiveInteger(args.window_id, "window_id"),
+      ...nativeWindow(args),
       screen_x: finiteNumber(args.screen_x, "screen_x"),
       screen_y: finiteNumber(args.screen_y, "screen_y"),
       local_x: nonNegativeFinite(args.local_x, "local_x"),
@@ -116,10 +112,6 @@ export class MacosBackgroundInputService {
       destination_screen_y: finiteNumber(args.destination_screen_y, "destination_screen_y"),
       destination_local_x: nonNegativeFinite(args.destination_local_x, "destination_local_x"),
       destination_local_y: nonNegativeFinite(args.destination_local_y, "destination_local_y"),
-      window_x: finiteNumber(args.window_x, "window_x"),
-      window_y: finiteNumber(args.window_y, "window_y"),
-      window_width: positiveFinite(args.window_width, "window_width"),
-      window_height: positiveFinite(args.window_height, "window_height"),
     };
     const result = await this.runHelper(payload, boundedTimeout(args.timeout_seconds), context, { mutating: true });
     return requireVisualSettlement(result);
@@ -136,17 +128,13 @@ export class MacosBackgroundInputService {
       operation: "scroll",
       pid: positiveInteger(args.pid, "pid"),
       process_generation: requiredProcessGeneration(args.process_generation),
-      window_id: positiveInteger(args.window_id, "window_id"),
+      ...nativeWindow(args),
       screen_x: finiteNumber(args.screen_x, "screen_x"),
       screen_y: finiteNumber(args.screen_y, "screen_y"),
       local_x: nonNegativeFinite(args.local_x, "local_x"),
       local_y: nonNegativeFinite(args.local_y, "local_y"),
       delta_x: deltaX,
       delta_y: deltaY,
-      window_x: finiteNumber(args.window_x, "window_x"),
-      window_y: finiteNumber(args.window_y, "window_y"),
-      window_width: positiveFinite(args.window_width, "window_width"),
-      window_height: positiveFinite(args.window_height, "window_height"),
     };
     const result = await this.runHelper(payload, boundedTimeout(args.timeout_seconds), context, { mutating: true });
     return requireVisualSettlement(result);
@@ -157,7 +145,7 @@ export class MacosBackgroundInputService {
     const text = args.text;
     if (typeof text !== "string" || !text || text.includes("\0") || text.length > 4000) throw new Error("macOS PID keystroke text is invalid before dispatch");
     const result = await this.runHelper({
-      operation: "unicode_keystroke",
+      operation: "unicode_keystroke", ...nativeWindow(args, true),
       pid: positiveInteger(args.pid, "pid"),
       process_generation: requiredProcessGeneration(args.process_generation),
       text,
@@ -168,7 +156,7 @@ export class MacosBackgroundInputService {
   async keyPress(args = {}, context = {}) {
     if (!this.configured()) throw new Error("macOS PID keyboard input unavailable before dispatch");
     const result = await this.runHelper({
-      operation: "key_press",
+      operation: "key_press", ...nativeWindow(args, true),
       pid: positiveInteger(args.pid, "pid"),
       process_generation: requiredProcessGeneration(args.process_generation),
       key: requiredSpecialKey(args.key),
@@ -434,6 +422,17 @@ function positiveFinite(value, label) {
   const number = finiteNumber(value, label);
   if (!(number > 0)) throw new Error(`${label} must be positive`);
   return number;
+}
+
+function nativeWindow(args, optional = false) {
+  if (optional && ["window_id", "window_x", "window_y", "window_width", "window_height"].every(key => !Object.hasOwn(args, key))) return {};
+  return {
+    window_id: positiveInteger(args.window_id, "window_id"),
+    window_x: finiteNumber(args.window_x, "window_x"),
+    window_y: finiteNumber(args.window_y, "window_y"),
+    window_width: positiveFinite(args.window_width, "window_width"),
+    window_height: positiveFinite(args.window_height, "window_height"),
+  };
 }
 
 function requiredSpecialKey(value) {

@@ -1,5 +1,4 @@
-import { buildContinuation, observationDiff, projectPostObservation } from "./computer-use-observation.mjs";
-import { buildRetryGuidance } from "./computer-use-policies.mjs";
+import { projectPostObservation } from "./computer-use-observation.mjs";
 import { normalizeToolResult } from "../core/tool-result.mjs";
 
 const WORST_CASE_SNAPSHOT_ID = `cu_${"A".repeat(80)}`;
@@ -58,10 +57,7 @@ function actionResult(result, imageContent) {
   };
 }
 
-export function fitActionResultToBudget({
-  result, imageContent, beforeObservation, beforePrivateState, postCapture, target,
-  effectStatus, expectationRequested, postObservationDetail,
-}) {
+export function fitActionResultToBudget({ result, imageContent, postCapture }) {
   try {
     const value = actionResult(result, imageContent);
     normalizeToolResult(value);
@@ -75,27 +71,11 @@ export function fitActionResultToBudget({
     if (postCapture.observation?.surface === "browser") omitBrowserScreenshotForResultBudget(postCapture.observation);
     else if (postCapture.observation?.surface === "application") omitApplicationScreenshotForResultBudget(postCapture.observation);
     postCapture.imageContent = [];
-    const rawDiff = observationDiff(beforeObservation, postCapture.observation, beforePrivateState, postCapture.privateState);
-    const observedDiff = {
-      ...rawDiff,
-      ...(typeof result?.observed_diff?.screenshot_changed === "boolean"
-        ? { screenshot_changed: result.observed_diff.screenshot_changed }
-        : {}),
-    };
-    const continuation = buildContinuation(
-      beforeObservation, postCapture.observation, target, observedDiff, beforePrivateState, postCapture.privateState,
-    );
-    const retryGuidance = buildRetryGuidance({
-      dispatchStatus: result.dispatch_status, effectStatus, expectationRequested,
-      postObservation: postCapture.observation, continuation,
-    });
+    // Dropping media changes presentation, not the verified diff, retry rules
+    // or which ref (if any) the original continuation permits.
     candidate = {
       ...result,
-      observed_diff: observedDiff,
-      post_observation: projectPostObservation(postCapture.observation, postObservationDetail),
-      continuation,
-      retry_guidance: retryGuidance,
-      recovery: retryGuidance.message,
+      post_observation: projectPostObservation(postCapture.observation, result.post_observation_detail),
       post_screenshot_included: false,
       post_screenshot_omitted_reason: RESULT_BUDGET_OMISSION_REASON,
       result_budget_compacted: true,
@@ -108,12 +88,12 @@ export function fitActionResultToBudget({
     }
   }
 
-  const compact = compactActionSettlement(candidate);
+  const compact = compactActionSettlement(candidate, postCapture);
   normalizeToolResult(compact);
   return compact;
 }
 
-function compactActionSettlement(result) {
+function compactActionSettlement(result, postCapture) {
   const verification = result?.verification && typeof result.verification === "object" && !Array.isArray(result.verification)
     ? {
         requested: result.verification.requested === true,
@@ -123,6 +103,12 @@ function compactActionSettlement(result) {
       }
     : null;
   const postSnapshotId = typeof result?.post_snapshot_id === "string" ? result.post_snapshot_id : null;
+  const next = result.next_target;
+  const deliverNext = postSnapshotId && next?.snapshot_id === postSnapshotId
+    && postCapture?.observation?.snapshot_id === postSnapshotId
+    && result.effect_status === "confirmed" && verification?.matched && !verification.inconclusive
+    && typeof next.ref === "string" && next.ref.length > 0 && next.ref.length <= 100
+    && postCapture.privateState?.delivered_refs?.has(next.ref);
   const retryGuidance = result?.retry_guidance && typeof result.retry_guidance === "object" && !Array.isArray(result.retry_guidance)
     ? {
         same_action_retry_allowed: false,
@@ -137,6 +123,7 @@ function compactActionSettlement(result) {
     surface: result.surface, action: result.action, snapshot_id: result.snapshot_id,
     dispatch_status: result.dispatch_status, effect_status: result.effect_status, verification,
     post_snapshot_id: postSnapshotId, post_observation_detail: result.post_observation_detail,
+    ...(deliverNext ? { next_target: { ref: next.ref, snapshot_id: postSnapshotId } } : {}),
     post_screenshot_policy: result.post_screenshot_policy, post_screenshot_included: false,
     ...(result.post_screenshot_omitted_reason === RESULT_BUDGET_OMISSION_REASON ? { post_screenshot_omitted_reason: RESULT_BUDGET_OMISSION_REASON } : {}), post_observation: null,
     continuation: result.continuation && typeof result.continuation === "object" && !Array.isArray(result.continuation)

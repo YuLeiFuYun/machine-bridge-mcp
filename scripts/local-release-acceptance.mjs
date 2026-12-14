@@ -21,14 +21,14 @@ import {
 } from "./release-acceptance.mjs";
 import { computePromotionContentDigest } from "./promotion-digest.mjs";
 import { parseReleaseVersion } from "./release-channel.mjs";
-import { validateCandidateManifest } from "./release-candidate-manifest.mjs";
+import { assertCandidateGeneration, CANDIDATE_MANIFEST_SCHEMA_VERSION, validateCandidateManifest } from "./release-candidate-manifest.mjs";
 import { replaceFileAtomicallySync } from "../src/local/core/exclusive-file.mjs";
 import { resolveTrustedGitExecutable } from "../src/local/core/trusted-executable.mjs";
 import { nestedNpmEnvironment } from "../src/local/deploy/npm.mjs";
 import { releaseCommandFailure, releaseDiagnosticEvent } from "./release-diagnostic.mjs";
 import { createHardenedNpmSession } from "./lib/npm.mjs";
 import { readReleaseOAuthCanaryEvidence } from "./release-oauth-canary-evidence.mjs";
-import { assertFreshFullVerificationReceipt } from "./verification-state.mjs";
+import { assertFreshFullVerificationReceipt, captureVerifiedSourceGeneration } from "./verification-state.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const candidateDirectory = join(root, ".release-candidate");
@@ -68,14 +68,19 @@ function prepareCandidate(npmCli) {
   const fullVerification = assertFreshFullVerificationReceipt(root);
   rmSync(candidateDirectory, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   mkdirSync(candidateDirectory, { recursive: true });
-  const metadata = packProject(root, candidateDirectory, { npmCli, env: process.env });
-  const manifest = {
-    schema_version: ACCEPTANCE_SCHEMA_VERSION,
+  let packRecord;
+  const metadata = packProject(root, candidateDirectory, { npmCli, env: process.env, onPacked(record) { packRecord = record; } });
+  const manifest = validateCandidateManifest({
+    schema_version: CANDIDATE_MANIFEST_SCHEMA_VERSION,
     result: "pending",
     ...metadata,
-    promotion_content_sha256: computePromotionContentDigest(root, { npmCli }),
+    promotion_content_sha256: computePromotionContentDigest(root, { packRecord }),
+    source_generation_sha256: fullVerification.generation_sha256,
     prepared_at: new Date().toISOString(),
-  };
+  }, { packageName: pkg.name, packageVersion: pkg.version });
+  // The original receipt must still be current after packing; never switch
+  // to a newer generation or let a replaced/expired receipt authorize this pack.
+  assertFreshFullVerificationReceipt(root, { expectedReceipt: fullVerification });
   replaceFileAtomicallySync(candidateManifestPath, `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
   const phrase = confirmationPhrase(pkg.name, pkg.version);
   console.log(`Release candidate created: ${join(candidateDirectory, metadata.filename)}`);
@@ -105,6 +110,7 @@ function recordAcceptance(npmCli) {
     packageName: pkg.name,
     packageVersion: pkg.version,
   });
+  assertCandidateGeneration(pending, captureVerifiedSourceGeneration(root));
   verifyTarball(join(candidateDirectory, pending.filename), pending);
   readReleaseOAuthCanaryEvidence(root, {
     package_name: pending.package_name,
@@ -143,6 +149,7 @@ function recordAcceptance(npmCli) {
     promotion_content_sha256: promotionDigest,
   };
   verifyAcceptanceRecord(record, current);
+  assertCandidateGeneration(pending, captureVerifiedSourceGeneration(root));
   const path = acceptancePath(root, pkg.version);
   mkdirSync(dirname(path), { recursive: true });
   replaceFileAtomicallySync(path, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o644 });

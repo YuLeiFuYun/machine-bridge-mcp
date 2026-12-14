@@ -20,7 +20,7 @@
     Space: { code: "Space", virtualKeyCode: 32, key: " " },
   });
 
-  async function perform(tabId, action, details = {}) {
+  async function perform(tabId, action, details = {}, verifyTarget = null) {
     if (!Number.isSafeInteger(tabId) || tabId < 1) throw new Error("trusted input requires a valid tab");
     let prepared;
     try { prepared = validateTrustedInput(action, details); }
@@ -28,14 +28,14 @@
     const session = globalThis.__machineBridgeDevtoolsSession;
     if (!session?.run) throw trustedInputError(new Error("DevTools session module is unavailable"), { safeToFallback: true, dispatchStarted: false });
     try {
-      return await session.run(tabId, ({ send }) => performWithSend(send, action, details), { beforeAttach: prepared.beforeDispatch });
+      return await session.run(tabId, ({ send }) => performWithSend(send, action, details, verifyTarget), { beforeAttach: prepared.beforeDispatch });
     } catch (error) {
       if (error?.machineBridgeTrustedInput === true || error?.machineBridgeBeforeDispatchAbort === true) throw error;
       throw trustedInputError(error, { safeToFallback: true, dispatchStarted: false });
     }
   }
 
-  async function performWithSend(send, action, details = {}) {
+  async function performWithSend(send, action, details = {}, verifyTarget = null) {
     if (typeof send !== "function") throw trustedInputError(new Error("DevTools command sender is unavailable"), { safeToFallback: true, dispatchStarted: false });
     let prepared;
     try { prepared = validateTrustedInput(action, details); }
@@ -48,6 +48,9 @@
         throw trustedInputError(error, { safeToFallback: true, dispatchStarted: false });
       }
     }
+    // A failed initial guard is pre-input. Once a move, key, or text was
+    // issued the same failure must instead settle as partial, never fallback.
+    if (verifyTarget) await verifyTarget();
     if (typeof prepared.beforeDispatch === "function") prepared.beforeDispatch();
     let dispatchStarted = false;
     try {
@@ -55,16 +58,18 @@
         dispatchStarted = true;
         return send(method, params);
       };
-      if (prepared.action === "click") return await mouseClick(dispatch, prepared.point, 1);
-      if (prepared.action === "double_click") return await mouseClick(dispatch, prepared.point, 2);
+      if (prepared.action === "click") return await mouseClick(dispatch, prepared.point, 1, verifyTarget);
+      if (prepared.action === "double_click") return await mouseClick(dispatch, prepared.point, 2, verifyTarget);
       if (prepared.action === "hover") return await mouseMove(dispatch, prepared.point);
-      if (prepared.action === "drag") return await mouseDrag(dispatch, prepared.point, prepared.destinationPoint);
+      if (prepared.action === "drag") return await mouseDrag(dispatch, prepared.point, prepared.destinationPoint, verifyTarget);
       if (prepared.action === "scroll") return await mouseScroll(dispatch, prepared.point, prepared.deltaX, prepared.deltaY);
       if (prepared.action === "press") return await pressKey(dispatch, prepared.key);
       if (prepared.action === "type_text") return await dispatch("Input.insertText", { text: prepared.text });
       if (prepared.action === "fill_text") {
         await pressKey(dispatch, prepared.selectAllKey);
+        if (verifyTarget) await verifyTarget();
         await pressKey(dispatch, "Backspace");
+        if (verifyTarget) await verifyTarget();
         return await dispatch("Input.insertText", { text: prepared.text });
       }
       throw new Error(`trusted input does not support '${prepared.action}'`);
@@ -171,19 +176,21 @@
     await send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "none" });
   }
 
-  async function mouseClick(send, point, clickCount) {
+  async function mouseClick(send, point, clickCount, verifyTarget) {
     const { x, y } = normalizePoint(point);
     await mouseMove(send, { x, y });
     for (let count = 1; count <= clickCount; count += 1) {
+      if (verifyTarget) await verifyTarget();
       await send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: count });
       await send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: count });
     }
   }
 
-  async function mouseDrag(send, sourcePoint, destinationPoint) {
+  async function mouseDrag(send, sourcePoint, destinationPoint, verifyTarget) {
     const source = normalizePoint(sourcePoint);
     const destination = normalizePoint(destinationPoint);
     await mouseMove(send, source);
+    if (verifyTarget) await verifyTarget();
     let lastPoint = source;
     try {
       await send("Input.dispatchMouseEvent", {

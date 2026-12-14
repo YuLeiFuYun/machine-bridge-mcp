@@ -171,16 +171,23 @@ export function readJson(file, maxBytes, label = "JSON", options = {}) {
   }
   let text;
   try { text = new TextDecoder("utf-8", { fatal: true }).decode(buffer); } catch {
-    throw new Error(`${label} is not valid UTF-8`);
+    throw new BridgeError("integrity_error", `${label} is not valid UTF-8`, { expose: false });
   }
-  try { return JSON.parse(text); } catch {
-    throw new Error(`${label} is not valid JSON`);
+  let value;
+  try { value = JSON.parse(text); } catch {
+    throw new BridgeError("integrity_error", `${label} is not valid JSON`, { expose: false });
   }
+  // Only ENOENT denotes absence. A persisted null or other non-record cannot
+  // stand in for a missing status, result, plan or active-child claim.
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new BridgeError("integrity_error", `${label} is not a JSON record`, { expose: false });
+  }
+  return value;
 }
 
 export function readRequiredJson(file, maxBytes, label) {
   const value = readJson(file, maxBytes, label);
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${label} is unavailable or invalid`);
+  if (value === null) throw new BridgeError("not_found", `${label} is unavailable or invalid`, { expose: false });
   return value;
 }
 
@@ -231,7 +238,7 @@ export function trimDiagnosticFile(file, maxBytes = 64 * 1024, keepBytes = 32 * 
 }
 
 export function resourceErrorClass(error) {
-  if (error?.code === "integrity_error") return "integrity_error";
+  if (error?.code === "integrity_error" || error?.code === "not_found") return error.code;
   if (error?.code === "MBM_IDENTITY_CHANGED" || error?.cause?.code === "MBM_IDENTITY_CHANGED") return "identity_changed";
   const message = String(error?.message || error || "");
   if (/permission|EACCES|EPERM/i.test(message)) return "permission_denied";

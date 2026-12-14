@@ -290,7 +290,9 @@
       y: finiteNumber(viewport.pageY, finiteNumber(layout.pageY, 0)),
       width: finiteNumber(viewport.clientWidth, finiteNumber(layout.clientWidth, 0)),
       height: finiteNumber(viewport.clientHeight, finiteNumber(layout.clientHeight, 0)),
-      scale: finiteNumber(viewport.scale, 1),
+      scale: viewport.scale === undefined ? 1 : finiteNumber(viewport.scale, null),
+      offset_left: viewport.offsetX === undefined ? 0 : finiteNumber(viewport.offsetX, null),
+      offset_top: viewport.offsetY === undefined ? 0 : finiteNumber(viewport.offsetY, null),
     };
   }
 

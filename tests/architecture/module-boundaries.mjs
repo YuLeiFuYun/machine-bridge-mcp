@@ -213,8 +213,18 @@ for (const name of ["process/tree-snapshot.mjs", "process/identity.mjs", "proces
 // 3.0.0-beta.224 review: raised totalLines 65500 -> 66000 for P0-P3 security, OAuth/DPoP, DO channel, taint/authority, transport, and native/extension hardening.
 // 3.0.0-beta.226: 66000 -> 66500 for per-step dispatch/recovery evidence, bounded stdio/SSE
 // delivery and shared patch work accounting. Keep all module/outlier limits (see source-budget.json).
+// 3.0.0-beta.229: 68313 measured lines for the staged form/locator and offline provider usage.
+// Keep 45 lines of headroom; no change to largest-file or outlier allowances.
+// 3.0.0-beta.230: 69183 measured effective lines; bounded GUI observations and
+// analytical UI account for the reviewed delta. No individual ceiling changed.
+// 3.0.0-beta.231: 70370 effective lines. Contextual browser evidence and usage analytics
+// account for this reviewed aggregate change. All individual limits remain fixed.
+// 3.0.0-beta.232: 70603 measured lines for usage evidence and Computer Use continuity.
+// Shared file windows reduce two orchestration modules; keep per-file and outlier limits.
+// 3.0.0-beta.233: 70645 measured effective lines. Shared terminal verification,
+// browser pairing and coherent reports leave per-file and outlier limits unchanged.
 const lineBudget = Object.freeze({
-  totalLines: 66_500,
+  totalLines: 70_662,
   largestFile: 1_850,
   over600Files: 15,
   over1000Files: 2,
@@ -274,6 +284,7 @@ for (const file of [
   join(root, "browser-extension", "browser-computer-observation.js"),
   join(root, "browser-extension", "browser-operations.js"),
   join(root, "browser-extension", "page-automation.js"),
+  join(root, "browser-extension", "page-row.js"),
 ]) {
   const source = readFileSync(file, "utf8");
   if (/deadline\s*=\s*Date\.now\(\)/.test(source) || /while\s*\([^)]*Date\.now\(\)/.test(source)) {

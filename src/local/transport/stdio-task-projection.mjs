@@ -1,5 +1,6 @@
 // @ts-check
 import { isSuccessfulJobStatus, MCP_TASK_POLL_INTERVAL_MS, MCP_TASK_TTL_MS, statusMessageFor, taskStatusForJob } from "../../shared/mcp-task-contract.mjs";
+import { isoInstantNanoseconds } from "../core/timing.mjs";
 import { completeResult } from "../../shared/mcp-protocol.mjs";
 import { projectMcpResult } from "../../shared/result-projection.mjs";
 
@@ -10,10 +11,18 @@ export function taskViewForJob(job, taskId) {
   if (!status) throw new Error(`Task ${taskId} has an unknown execution state`);
   const createdAt = typeof job?.created_at === "string" ? job.created_at
     : typeof job?.createdAt === "string" ? job.createdAt : null;
-  if (!createdAt || !Number.isFinite(Date.parse(createdAt))) throw new Error(`Task ${taskId} is missing a valid creation timestamp`);
-  const candidateUpdatedAt = typeof job?.updated_at === "string" ? job.updated_at
-    : typeof job?.updatedAt === "string" ? job.updatedAt : createdAt;
-  const lastUpdatedAt = Number.isFinite(Date.parse(candidateUpdatedAt)) ? candidateUpdatedAt : createdAt;
+  let latest = isoInstantNanoseconds(createdAt);
+  if (latest === null) throw new Error(`Task ${taskId} is missing a valid creation timestamp`);
+  // Old records can lack updated_at. Use recorded transitions, never the poll clock.
+  const updatedAt = typeof job.updated_at === "string" ? job.updated_at : job.updatedAt;
+  let lastUpdatedAt = createdAt;
+  for (const stamp of [updatedAt, job.finished_at, job.started_at]) {
+    const instant = isoInstantNanoseconds(stamp);
+    if (instant !== null && instant > latest && typeof stamp === "string") {
+      latest = instant;
+      lastUpdatedAt = stamp;
+    }
+  }
   return {
     taskId,
     status,

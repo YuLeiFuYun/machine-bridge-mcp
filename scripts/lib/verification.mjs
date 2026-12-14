@@ -18,10 +18,10 @@ export function normalizeLineEndings(value) {
   return String(value).replace(/\r\n/g, "\n");
 }
 
-export async function runWithStableGeneration({ captureGeneration, run, label = "verification inputs" }) {
+export async function runWithStableGeneration({ captureGeneration, run, initialGeneration, label = "verification inputs" }) {
   if (typeof captureGeneration !== "function") throw new TypeError("captureGeneration must be a function");
   if (typeof run !== "function") throw new TypeError("run must be a function");
-  const before = captureGeneration();
+  const before = initialGeneration ?? captureGeneration();
   let result;
   let runError;
   try { result = await run(); }

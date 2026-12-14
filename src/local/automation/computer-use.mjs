@@ -1,9 +1,12 @@
 import { randomBytes } from "node:crypto";
 import { performance } from "node:perf_hooks";
-import { applicationPointTarget, applicationPostFocusQuery, applicationTargetGeometryMatches, applicationTargetHasGeometry, applicationTargetInspection, browserSnapshotIdentityMatches, defaultSleep, staleSnapshot } from "./computer-use-geometry.mjs";
+import { runComputerForm } from "./computer-use-form.mjs";
+import { actWithinRow } from "./computer-use-row.mjs";
+import { normalizeActionExpectation, waitForNextTarget } from "./computer-use-wait-target.mjs";
+import { applicationPointTarget, applicationPostFocusQuery, applicationTargetGeometryMatches, applicationTargetHasGeometry, applicationTargetInspection, browserSnapshotIdentityMatches, defaultSleep, sameApplicationWindowIdentity, staleSnapshot } from "./computer-use-geometry.mjs";
 import { clampInt, normalizeApplicationAction, normalizeBrowserAction, normalizePostObservationDetail, normalizePostScreenshotPolicy, requiredSnapshotId, requiredSurface, requiredTargetRef, shouldIncludePostScreenshot, validateActionDispatchArguments, validateDragTargets, validateSurfaceActionArgs, settleComputerUseDispatch, ComputerUseSnapshotStore } from "./computer-use-contracts.mjs";
-import { captureApplicationObservation, captureApplicationScreenshot, captureBrowserObservation, captureComputerUse, revalidateApplicationWindow } from "./computer-use-capture.mjs";
-import { computerActPostObservationTimeoutError, computerActRemainingTimeoutSeconds, computerActVerificationTimeoutProbe, publicPostObservationError, requiredComputerActRemainingTimeoutSeconds, applicationStateActionTargetSupported, normalizeExpectation, validateApplicationStateActionTarget, validateExpectationPrerequisites, validateApplicationInspectionEvidence, buildRetryGuidance } from "./computer-use-policies.mjs";
+import { captureComputerUse } from "./computer-use-capture.mjs";
+import { computerActPostObservationTimeoutError, computerActRemainingTimeoutSeconds, computerActVerificationTimeoutProbe, publicPostObservationError, requiredComputerActRemainingTimeoutSeconds, applicationStateActionTargetSupported, applicationTargetStateContinues, validateApplicationStateActionTarget, validateExpectationPrerequisites, validateApplicationInspectionEvidence, buildRetryGuidance } from "./computer-use-policies.mjs";
 import { BROWSER_TARGETLESS_ACTIONS, dispatchApplicationAction, dispatchBrowserAction, dispatchBrowserDrag, dispatchBrowserScroll, operateApplicationBound, preflightApplicationSemanticPoint, preflightBrowserTarget } from "./computer-use-dispatch.mjs";
 import { applicationProcessIdentityError, applicationProcessIdentityMatches, browserPointTarget, browserPostFocusQuery, browserSnapshotIdentity, findApplicationMatch, isVisualPointTarget, requiredPrivateApplicationProcessGeneration, requiredPrivateApplicationProcessId, sanitizeDispatchResult, classifyEffectStatus, combineBrowserPostChecks } from "./computer-use-verification.mjs";
 import { buildContinuation, observationDiff, projectPostObservation } from "./computer-use-observation.mjs";
@@ -48,6 +51,8 @@ export class ComputerUseManager {
       });
     }
 
+    if (snapshot.privateState.row) return actWithinRow(this, snapshot, args, context);
+    if (args.action === "form") return runComputerForm(this, snapshot, args, context);
     const action = surface === "browser" ? normalizeBrowserAction(args.action) : normalizeApplicationAction(args.action);
     validateSurfaceActionArgs(surface, action, args);
     const actionTimeoutSeconds = clampInt(args.timeout_seconds, 30, 1, 60);
@@ -58,25 +63,107 @@ export class ComputerUseManager {
       : null;
     if (action === "drag") validateDragTargets(surface, target, destination);
     validateActionDispatchArguments(surface, action, target, args);
-    const expectation = normalizeExpectation(surface, action, target, args.expect);
+    const expectation = normalizeActionExpectation(snapshot, action, target, args);
     const verifyTimeoutSeconds = clampInt(args.verify_timeout_seconds, 5, 1, 60);
     const postScreenshotPolicy = normalizePostScreenshotPolicy(args, surface);
     validateExpectationPrerequisites(expectation, snapshot.observation, postScreenshotPolicy);
     const postObservationDetail = normalizePostObservationDetail(args.post_observation_detail, surface);
     await this.preflight(snapshot.observation, snapshot.privateState, surface, action, target, context, actionDeadline);
     if (destination) await this.preflight(snapshot.observation, snapshot.privateState, surface, action, destination, context, actionDeadline);
-    const dispatchTimeoutSeconds = requiredComputerActRemainingTimeoutSeconds(actionDeadline, actionTimeoutSeconds);
-    this.snapshots.claim(snapshotId, snapshot);
+    const { dispatchStatus, dispatchResult, dispatchError } = await this.claimAndDispatch({
+      surface, snapshot, action, target, destination, args, actionDeadline, actionTimeoutSeconds,
+    }, context);
 
-    const dispatchArgs = { ...args, timeout_seconds: dispatchTimeoutSeconds };
-    const { dispatchStatus, dispatchResult, dispatchError } = await settleComputerUseDispatch(surface, async () => (
+    const { postCapture, postCaptureError, observedDiff, verificationProbe } = await this.inspectAfterDispatch({
+      surface, snapshot, target, expectation, args, dispatchResult, dispatchStatus, postScreenshotPolicy,
+      actionDeadline, actionTimeoutSeconds, verifyTimeoutSeconds,
+    }, context);
+
+    const effectStatus = classifyEffectStatus({ dispatchStatus, expectation, verificationProbe, postCapture });
+    const nextTarget = expectation?.locate && effectStatus === "confirmed"
+      ? { snapshot_id: postCapture.observation.snapshot_id, ref: postCapture.observation.locate.ref } : null;
+    const continuation = nextTarget ? {
+      available: true, surface, snapshot_id: nextTarget.snapshot_id, previous_refs_reusable: false,
+      salient_post_refs: [nextTarget.ref], reobserve_recommended: false, reason: "locate_unique",
+    } : buildContinuation(
+      snapshot.observation,
+      postCapture?.observation || null,
+      target,
+      observedDiff,
+      snapshot.privateState,
+      postCapture?.privateState || null,
+    );
+    const retryGuidance = buildRetryGuidance({
+      dispatchStatus,
+      effectStatus,
+      expectationRequested: Boolean(expectation),
+      postObservation: postCapture?.observation || null,
+      continuation,
+    });
+    const postScreenshotOmittedForBudget = postCapture?.observation?.capture?.screenshot_omitted_reason === RESULT_BUDGET_OMISSION_REASON;
+    const result = {
+      surface,
+      action,
+      snapshot_id: snapshotId,
+      dispatch_status: dispatchStatus,
+      effect_status: effectStatus,
+      verification: verificationProbe,
+      observed_diff: observedDiff,
+      post_snapshot_id: postCapture?.observation.snapshot_id || null,
+      ...(nextTarget ? { next_target: nextTarget } : {}),
+      post_observation_detail: postObservationDetail,
+      post_screenshot_policy: postScreenshotPolicy,
+      post_screenshot_included: Boolean(postCapture?.imageContent?.length),
+      ...(postScreenshotOmittedForBudget ? {
+        post_screenshot_omitted_reason: RESULT_BUDGET_OMISSION_REASON,
+        result_budget_compacted: true,
+      } : {}),
+      post_observation: postCapture ? projectPostObservation(postCapture.observation, postObservationDetail) : null,
+      continuation,
+      retry_guidance: retryGuidance,
+      dispatch: sanitizeDispatchResult(surface, dispatchResult),
+      ...(dispatchError ? { dispatch_error: dispatchError } : {}),
+      ...(postCaptureError ? { post_observation_error: postCaptureError } : {}),
+      recovery: retryGuidance.message,
+    };
+    return fitActionResultToBudget({ result, imageContent: postCapture?.imageContent || [], postCapture });
+  }
+
+  claimAndDispatch({ surface, snapshot, action, target, destination = null, args, actionDeadline, actionTimeoutSeconds }, context) {
+    const dispatchTimeoutSeconds = requiredComputerActRemainingTimeoutSeconds(actionDeadline, actionTimeoutSeconds);
+    this.throwIfCancelled(context);
+    this.snapshots.claim(snapshot.observation.snapshot_id, snapshot);
+
+    const dispatchArgs = { ...args, timeout_seconds: dispatchTimeoutSeconds, actionDeadline };
+    const settlement = settleComputerUseDispatch(surface, async () => (
       surface === "browser"
         ? await this.dispatchBrowser(snapshot.observation, snapshot.privateState, action, target, dispatchArgs, context, destination)
         : await this.dispatchApplication(snapshot.observation, snapshot.privateState, action, target, dispatchArgs, context, destination)
-    ));
+    ), surface === "browser" ? snapshot.observation.target.tab_id : undefined);
+    if (!args.expect?.locate) return settlement;
+    return settlement.catch((error) => {
+      if (!(error instanceof BridgeError) || !["cancelled", "timeout", "network_error"].includes(error.code)
+          || error.details?.side_effects_started === false) throw error;
+      return {
+        dispatchStatus: "unknown", dispatchResult: null,
+        dispatchError: "Input may have been dispatched; observe again before replanning.",
+      };
+    });
+  }
 
+  async inspectAfterDispatch({
+    surface, snapshot, target, expectation, args, dispatchResult, dispatchStatus, postScreenshotPolicy,
+    actionDeadline, actionTimeoutSeconds, verifyTimeoutSeconds,
+  }, context) {
+    if (expectation?.locate) {
+      return waitForNextTarget(this, {
+        snapshot, target, args, expectation, dispatchStatus, postScreenshotPolicy, actionDeadline, verifyTimeoutSeconds,
+      }, context);
+    }
+    const verifyBrowser = surface === "browser" && expectation;
+    const verifyDeadline = verifyBrowser ? createMonotonicDeadline(verifyTimeoutSeconds * 1000, this.now) : null;
     let verificationProbe = { requested: Boolean(expectation), matched: false, reason: expectation ? "not_checked" : "not_requested" };
-    if (surface === "browser" && expectation) {
+    if (verifyBrowser) {
       const browserVerifyTimeoutSeconds = computerActRemainingTimeoutSeconds(actionDeadline, verifyTimeoutSeconds);
       verificationProbe = browserVerifyTimeoutSeconds > 0
         ? await this.verifyBrowserExpectation(
@@ -87,6 +174,7 @@ export class ComputerUseManager {
           context,
         )
         : computerActVerificationTimeoutProbe();
+      if (verifyDeadline.expired() || actionDeadline.expired()) verificationProbe = computerActVerificationTimeoutProbe();
     }
 
     const includePostScreenshot = shouldIncludePostScreenshot(postScreenshotPolicy, { surface, target, expectation, dispatchStatus });
@@ -96,9 +184,9 @@ export class ComputerUseManager {
       application: snapshot.observation.target.application,
       include_screenshot: includePostScreenshot,
       max_elements: clampInt(args.post_max_elements, 200, 1, 500),
-      max_depth: clampInt(args.post_max_depth, 6, 1, 12),
+      max_depth: clampInt(args.post_max_depth, snapshot.privateState?.application_inspection?.max_depth ?? 6, 1, 12),
       include_values: false,
-      include_menus: args.include_menus === true,
+      include_menus: args.include_menus ?? snapshot.privateState?.application_inspection?.include_menus ?? false,
       focus_query: applicationPostFocusQuery(target),
       timeout_seconds: Math.max(1, initialPostCaptureTimeoutSeconds),
     } : null;
@@ -124,11 +212,13 @@ export class ComputerUseManager {
         observedDiff = verified.observedDiff;
         verificationProbe = verified.verificationProbe;
       } else {
+        this.discardApplicationValueVerification(dispatchResult?._machine_value_verification_handle);
         verificationProbe = computerActVerificationTimeoutProbe();
         postCaptureError = computerActPostObservationTimeoutError(surface);
       }
     } else {
-      const postCaptureTimeoutSeconds = computerActRemainingTimeoutSeconds(actionDeadline, actionTimeoutSeconds);
+      const postCaptureTimeoutSeconds = computerActRemainingTimeoutSeconds(actionDeadline,
+        verifyBrowser ? Math.max(1, Math.ceil(verifyDeadline.remainingMs() / 1000)) : actionTimeoutSeconds);
       if (postCaptureTimeoutSeconds > 0) {
         try {
           postCapture = await this.capture(surface === "browser" ? {
@@ -142,7 +232,7 @@ export class ComputerUseManager {
             include_values: false,
             focus_query: browserPostFocusQuery(target),
             timeout_seconds: postCaptureTimeoutSeconds,
-          } : { ...applicationPostArgs, timeout_seconds: postCaptureTimeoutSeconds }, context, surface === "application" ? actionDeadline : null);
+          } : { ...applicationPostArgs, timeout_seconds: postCaptureTimeoutSeconds }, context, actionDeadline);
         } catch (error) {
           postCaptureError = publicPostObservationError(surface, error);
         }
@@ -152,8 +242,9 @@ export class ComputerUseManager {
       observedDiff = postCapture
         ? observationDiff(snapshot.observation, postCapture.observation, snapshot.privateState, postCapture.privateState)
         : null;
-      if (surface === "browser" && expectation && postCapture) {
-        verificationProbe = combineBrowserPostChecks(
+      if (verifyBrowser && postCapture && !verificationProbe.inconclusive) {
+        const late = verificationProbe.post_check_pending && (verifyDeadline.expired() || actionDeadline.expired());
+        verificationProbe = late ? computerActVerificationTimeoutProbe() : combineBrowserPostChecks(
           verificationProbe,
           observedDiff,
           expectation,
@@ -164,82 +255,18 @@ export class ComputerUseManager {
         );
       }
     }
-
-    const effectStatus = classifyEffectStatus({ dispatchStatus, expectation, verificationProbe, postCapture });
-    const continuation = buildContinuation(
-      snapshot.observation,
-      postCapture?.observation || null,
-      target,
-      observedDiff,
-      snapshot.privateState,
-      postCapture?.privateState || null,
-    );
-    const retryGuidance = buildRetryGuidance({
-      dispatchStatus,
-      effectStatus,
-      expectationRequested: Boolean(expectation),
-      postObservation: postCapture?.observation || null,
-      continuation,
-    });
-    const postScreenshotOmittedForBudget = postCapture?.observation?.capture?.screenshot_omitted_reason === RESULT_BUDGET_OMISSION_REASON;
-    const result = {
-      surface,
-      action,
-      snapshot_id: snapshotId,
-      dispatch_status: dispatchStatus,
-      effect_status: effectStatus,
-      verification: verificationProbe,
-      observed_diff: observedDiff,
-      post_snapshot_id: postCapture?.observation.snapshot_id || null,
-      post_observation_detail: postObservationDetail,
-      post_screenshot_policy: postScreenshotPolicy,
-      post_screenshot_included: Boolean(postCapture?.imageContent?.length),
-      ...(postScreenshotOmittedForBudget ? {
-        post_screenshot_omitted_reason: RESULT_BUDGET_OMISSION_REASON,
-        result_budget_compacted: true,
-      } : {}),
-      post_observation: postCapture ? projectPostObservation(postCapture.observation, postObservationDetail) : null,
-      continuation,
-      retry_guidance: retryGuidance,
-      dispatch: sanitizeDispatchResult(surface, dispatchResult),
-      ...(dispatchError ? { dispatch_error: dispatchError } : {}),
-      ...(postCaptureError ? { post_observation_error: postCaptureError } : {}),
-      recovery: retryGuidance.message,
-    };
-    return fitActionResultToBudget({
-      result,
-      imageContent: postCapture?.imageContent || [],
-      beforeObservation: snapshot.observation,
-      beforePrivateState: snapshot.privateState,
-      postCapture,
-      target,
-      effectStatus,
-      expectationRequested: Boolean(expectation),
-      postObservationDetail,
-    });
+    return { postCapture, postCaptureError, observedDiff, verificationProbe };
   }
 
-  capture(args, context, operationDeadline = null) {
-    return captureComputerUse(this, args, context, operationDeadline);
-  }
-
-  captureApplicationScreenshot(params, context) {
-    return captureApplicationScreenshot(this, params, context);
-  }
-
-  captureBrowser(args, context) {
-    return captureBrowserObservation(this, args, context);
-  }
-
-  captureApplication(args, context, operationDeadline = null) {
-    return captureApplicationObservation(this, args, context, operationDeadline);
-  }
-
-  revalidateApplicationWindow(params) {
-    return revalidateApplicationWindow(this, params);
+  capture(args, context, operationDeadline = null, publish = true) {
+    return captureComputerUse(this, args, context, operationDeadline, publish);
   }
 
   resolveTarget(observation, privateState, surface, action, rawTarget) {
+    const delivered = privateState?.delivered_refs;
+    if (delivered && rawTarget != null && (isVisualPointTarget(rawTarget) || !delivered.has(rawTarget.ref))) {
+      throw staleSnapshot("this target was not delivered with the observation; observe again");
+    }
     if (surface === "browser") {
       if (BROWSER_TARGETLESS_ACTIONS.has(action)) {
         if (rawTarget !== undefined && rawTarget !== null) throw new BridgeError("invalid_request", `${action} does not accept a target`);
@@ -256,6 +283,7 @@ export class ComputerUseManager {
           details: { reason: matches.length ? "ambiguous_snapshot_ref" : "unknown_snapshot_ref", ref },
         });
       }
+      if (!browserSnapshotIdentity(matches[0].element)) throw staleSnapshot("browser ref has no semantic identity");
       return {
         kind: "ref",
         ref,
@@ -319,6 +347,7 @@ export class ComputerUseManager {
       return;
     }
     const inspection = applicationTargetInspection(target);
+    const requireWindow = privateState.application_window_identity || target.locate_anchor || privateState.delivered_refs;
     let current;
     try {
       current = await this.applications.inspectApplication({
@@ -331,7 +360,9 @@ export class ComputerUseManager {
         include_values: false,
         include_menus: inspection.include_menus,
         include_geometry: applicationTargetHasGeometry(target),
-        timeout_seconds: requiredComputerActRemainingTimeoutSeconds(actionDeadline, 10),
+        ...(requireWindow ? { include_window_state: true } : {}),
+        // A native Accessibility scan can exceed ten seconds without changing the overall action deadline.
+        timeout_seconds: requiredComputerActRemainingTimeoutSeconds(actionDeadline, 20),
       }, context);
     } catch (error) {
       if (applicationProcessIdentityError(error)) {
@@ -344,11 +375,17 @@ export class ComputerUseManager {
     if (!applicationProcessIdentityMatches(current, expectedProcessId, expectedProcessGeneration)) {
       throw staleSnapshot("application process instance changed after the snapshot");
     }
-    const matched = findApplicationMatch(current.elements, target.selector, target.occurrence);
-    if (!matched) {
-      throw staleSnapshot("application target is no longer present with the observed identity");
+    if (requireWindow && (current._machine_window_state_checked !== true
+        || current._machine_window?.process_id !== expectedProcessId
+        || current._machine_window?.process_generation !== expectedProcessGeneration
+        || !sameApplicationWindowIdentity(privateState.application_window_identity, current._machine_window))) {
+      throw staleSnapshot("application window changed before input");
     }
-    if (!applicationTargetGeometryMatches(matched, target)) {
+    const matched = findApplicationMatch(current.elements, target.selector, target.occurrence, observation);
+    if (!matched || !applicationTargetStateContinues(action, target, matched)) {
+      throw staleSnapshot("application target identity or input state changed after the snapshot");
+    }
+    if (!applicationTargetGeometryMatches(matched, target, privateState.application_window_identity)) {
       throw staleSnapshot("application target window or geometry changed after the snapshot");
     }
     if ((action === "check" || action === "uncheck") && !applicationStateActionTargetSupported(action, matched)) {

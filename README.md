@@ -211,7 +211,7 @@ Load the printed unpacked-extension directory into the intended Chromium profile
 
 Machine Bridge does not launch or identify a separate browser profile. It controls whichever profile contains the extension, including that profile's tabs and login state. Because browser focus is shared machine state rather than hosted conversation identity, hosted browser content/action tools require an explicit `tab_id` from `browser_list_tabs`, and hosted browser `computer_observe` requires the same explicit target before snapshot creation. Read [docs/LOCAL_AUTOMATION.md](docs/LOCAL_AUTOMATION.md) before enabling it.
 
-For stateful GUI trajectories, owner/full callers can use the higher-level `computer_observe` / `computer_act` pair. `computer_observe` creates one bounded browser or application snapshot with semantic evidence and native MCP image content when available; `computer_act` consumes the exact snapshot as one-shot mutation authority, dispatches at most once, observes post-state, and reports dispatch/effect settlement separately so ambiguous mutations are not automatically replayed. Their `timeout_seconds` value is one end-to-end budget for the compound operation rather than a fresh timeout for each internal screenshot, Accessibility/DOM preflight, dispatch, verification, or post-observation stage. See [docs/COMPUTER_USE.md](docs/COMPUTER_USE.md).
+For stateful GUI trajectories, owner/full callers can use the higher-level `computer_observe` / `computer_act` pair. `computer_observe` creates one bounded browser or application snapshot with semantic evidence and native MCP image content when available; `computer_act` consumes the exact snapshot as one-shot mutation authority and reports dispatch and effect separately, so ambiguous mutations are not replayed. Staged forms preview without input; explicit apply obtains and verifies a fresh snapshot for each individual mutation and may complete only partially. Their `timeout_seconds` value is one end-to-end budget for the compound operation rather than a fresh timeout for each internal screenshot, Accessibility/DOM preflight, dispatch, verification, or post-observation stage. See [docs/COMPUTER_USE.md](docs/COMPUTER_USE.md).
 
 ## Durable work and local resources
 
@@ -252,6 +252,7 @@ Common commands:
 machine-mcp
 machine-mcp status
 machine-mcp doctor
+machine-mcp usage --input usage.json [--json | --html]
 machine-mcp verify [--json]
 machine-mcp pair [--ttl 300] [--role owner] [--json]
 machine-mcp workspace show|set|reset
@@ -266,6 +267,8 @@ machine-mcp uninstall [--keep-worker] [--yes]
 ```
 
 Autostart uses a macOS LaunchAgent, Linux `systemd --user`, or a least-privilege Windows logon task. State and logs are owner-only where the platform supports it. Structured events exclude arguments, results, credential values, and raw local paths by default. Read [docs/OPERATIONS.md](docs/OPERATIONS.md) and [docs/LOGGING.md](docs/LOGGING.md).
+
+The bilingual [offline usage report](docs/OPERATIONS.md#model-usage-report) shows model tokens by time and source. Supply an API export or a focused ccusage daily report; it does not scan sessions or estimate subscription quotas.
 
 ## Tool reference
 

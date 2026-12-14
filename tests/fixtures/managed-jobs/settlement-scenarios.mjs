@@ -9,6 +9,7 @@ import { managedJobDependencySucceeded } from "../../../src/local/jobs/dependenc
 import { isTerminalManagedJobResult } from "../../../src/local/jobs/terminal-base.mjs";
 import { validatePlan } from "../../../src/local/jobs/plan.mjs";
 import { publicStatus, managedJobPlanSha256, assertManagedJobPlanIntegrity } from "../../../src/local/jobs/projection.mjs";
+import { taskViewForJob } from "../../../src/local/transport/stdio-task-projection.mjs";
 import { relaunchInterruptedManagedJob } from "../../../src/local/jobs/retention.mjs";
 
 const faultHook = new URL("./runner-fault-hook.mjs", import.meta.url).href;
@@ -227,4 +228,22 @@ test("legacy completion is readable but contradictory outcomes never release dep
   }
   assert.equal(isTerminalManagedJobResult({ ...record, main_outcome: "failed" }), false);
   assert.equal(isTerminalManagedJobResult({ ...record, main_outcome: "succeeded" }, "fixture", { main_outcome: "failed" }), false);
+});
+
+test("task times preserve nanosecond transitions and ignore malformed fallback dates", () => {
+  const taskId = "job_" + "t".repeat(24);
+  const created_at = "2026-01-01T00:00:00Z";
+  const record = { job_id: taskId, status: "running", created_at };
+  const task = (fields) => taskViewForJob(publicStatus({ ...record, ...fields }), taskId);
+  for (const invalid of ["2027", "2026-02-30T00:00:00Z", "2026-04-01T12:00:01", "2026-01-01T12:00:00.1234567890Z"]) {
+    assert.equal(task({ started_at: invalid, finished_at: invalid, updated_at: invalid }).lastUpdatedAt, created_at);
+    assert.throws(() => task({ created_at: invalid }), /valid creation timestamp/);
+    assert.equal(publicStatus({ ...record, updated_at: invalid }).updated_at, undefined);
+  }
+  const started_at = "2026-01-01T08:00:00.000000001+08:00";
+  const finished_at = "2026-01-01T00:00:00.000000002Z";
+  const updated_at = "2025-12-31T19:00:00.000000003-05:00";
+  assert.equal(task({ started_at }).lastUpdatedAt, started_at);
+  assert.equal(task({ status: "failed", started_at, finished_at, updated_at: started_at }).lastUpdatedAt, finished_at);
+  assert.equal(task({ status: "cancelled", started_at, finished_at, updated_at }).lastUpdatedAt, updated_at);
 });

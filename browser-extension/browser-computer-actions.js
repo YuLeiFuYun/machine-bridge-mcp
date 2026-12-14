@@ -81,6 +81,19 @@
         ...(scrollDeltas || {}),
         ...(visualSnapshot || {}),
         beforeDispatch: () => deps.throwIfCancelledBeforeTrustedInput(state),
+      }, async () => {
+        for (const initial of destinationPoint ? [destinationProbe, probe] : [probe]) {
+          const prior = initial?.result;
+          const [read] = await deps.executePageAutomation({ tabId: tab.id, frameIds: [0] }, "pointProbe", prior?.point);
+          const live = read?.result;
+          if (!prior?.hit?.ref || live?.hit?.ref !== prior.hit.ref || live.hit.name !== prior.hit.name
+              || live.epoch !== expectedDocumentEpoch || live.url !== currentState.document_url
+              || !sameViewport(viewport, live.viewport)
+              || ["offset_left", "offset_top", "scroll_x", "scroll_y", "device_pixel_ratio"].some((key) => viewport[key] !== live.viewport[key])) {
+            throw new Error("visual_snapshot_changed_before_dispatch");
+          }
+        }
+        deps.throwIfCancelledBeforeTrustedInput(state);
       });
     } catch (error) {
       if (error?.machineBridgeBeforeDispatchAbort === true) throw error;
@@ -129,22 +142,22 @@
     if (currentState.document_epoch !== expectedDocumentEpoch) {
       throw new Error("snapshot_backend_target_changed_before_dispatch");
     }
-    await verifyBackendNodeTarget(deps, tab.id, currentState, {
-      extensionFrameId: params.extensionFrameId,
+    const source = {
+      backendNodeId, extensionFrameId: params.extensionFrameId,
       expectedFrameDocumentEpoch: params.expectedFrameDocumentEpoch,
       expectedFrameUrl: params.expectedFrameUrl,
       extensionRef: params.extensionRef,
       expectedIdentity: params.expectedIdentity,
-    });
-    if (action === "drag") {
-      await verifyBackendNodeTarget(deps, tab.id, currentState, {
-        extensionFrameId: params.destinationExtensionFrameId,
-        expectedFrameDocumentEpoch: params.destinationExpectedFrameDocumentEpoch,
-        expectedFrameUrl: params.destinationExpectedFrameUrl,
-        extensionRef: params.destinationExtensionRef,
-        expectedIdentity: params.destinationExpectedIdentity,
-      });
-    }
+    };
+    const destination = action === "drag" ? {
+      backendNodeId: destinationBackendNodeId, extensionFrameId: params.destinationExtensionFrameId,
+      expectedFrameDocumentEpoch: params.destinationExpectedFrameDocumentEpoch,
+      expectedFrameUrl: params.destinationExpectedFrameUrl,
+      extensionRef: params.destinationExtensionRef,
+      expectedIdentity: params.destinationExpectedIdentity,
+    } : null;
+    await verifyBackendNodeTarget(deps, tab.id, currentState, source);
+    if (destination) await verifyBackendNodeTarget(deps, tab.id, currentState, destination);
     const session = globalThis.__machineBridgeDevtoolsSession;
     const input = globalThis.__machineBridgeDevtoolsInput;
     if (!session?.run || !input?.performWithSend) throw new Error("snapshot_backend_trusted_input_unavailable_before_dispatch");
@@ -153,6 +166,11 @@
     try {
       const result = await session.run(tab.id, async ({ send }) => {
         deps.throwIfCancelled(state);
+        const perform = (name, details) => input.performWithSend(send, name, details, async () => {
+          if (destination) await verifyRecipient(deps, tab.id, send, destination, action, details.destinationPoint);
+          await verifyRecipient(deps, tab.id, send, source, action, details.point);
+          deps.throwIfCancelled(state);
+        });
         if (action === "check" || action === "uncheck") {
           const desired = action === "check";
           const checked = await backendNodeCheckedState(send, backendNodeId);
@@ -165,7 +183,7 @@
           await focusBackendNode(send, backendNodeId);
           focusApplied = true;
           deps.throwIfCancelled(state);
-          const focusResult = await performBackendFocusAction(deps, input, send, action, params, backendNodeId, state);
+          const focusResult = await performBackendFocusAction(deps, perform, send, action, params, backendNodeId, state);
           return { point: null, coordinateSource: "cdp_dom_focus", ...focusResult };
         }
         if (action === "drag") {
@@ -176,7 +194,7 @@
           if (!sourceGeometry.insideViewport || !destinationGeometry.insideViewport) {
             throw new Error("snapshot_backend_drag_geometry_unavailable_before_dispatch");
           }
-          await input.performWithSend(send, "drag", {
+          await perform("drag", {
             point: sourceGeometry.point,
             destinationPoint: destinationGeometry.point,
           });
@@ -190,7 +208,7 @@
           const geometry = await backendNodeViewportGeometry(send, backendNodeId);
           deps.throwIfCancelled(state);
           if (!geometry.insideViewport) throw new Error("snapshot_backend_scroll_geometry_unavailable_before_dispatch");
-          await input.performWithSend(send, "scroll", {
+          await perform("scroll", {
             point: geometry.point,
             deltaX: scrollDeltas.deltaX,
             deltaY: scrollDeltas.deltaY,
@@ -212,7 +230,7 @@
         }
         const point = geometry.point;
         deps.throwIfCancelled(state);
-        await input.performWithSend(send, action, { point });
+        await perform(action, { point });
         return { point, coordinateSource: "cdp_content_quad" };
       }, { beforeAttach: () => deps.throwIfCancelledBeforeTrustedInput(state) });
       const current = await deps.postActionTabMetadata(tab.id);
@@ -245,6 +263,26 @@
       }
       throw error;
     }
+  }
+
+  async function verifyRecipient(deps, tabId, send, target, action, point) {
+    const frame = exactNonNegativeInteger(target.extensionFrameId);
+    const changed = () => new Error("snapshot_backend_target_changed_before_dispatch");
+    if (frame === null || !target.extensionRef || !target.expectedIdentity || !target.expectedFrameDocumentEpoch) throw changed();
+    try {
+      const [execution] = await deps.executePageAutomation({ tabId, frameIds: [frame] }, "inputTarget", {
+        ref: target.extensionRef, expectedIdentity: target.expectedIdentity,
+        epoch: target.expectedFrameDocumentEpoch, url: target.expectedFrameUrl, action,
+        point: frame === 0 ? point : null,
+      });
+      if (execution?.result !== true) throw changed();
+      // Child-frame coordinates are not top-frame coordinates. In particular
+      // an overlay in the parent document is invisible to a child hit test.
+      if (frame !== 0 && point) {
+        const hit = await send("DOM.getNodeForLocation", { x: Math.floor(point.x), y: Math.floor(point.y) });
+        if (hit?.backendNodeId !== target.backendNodeId) throw changed();
+      }
+    } catch { throw changed(); }
   }
 
   async function verifyBackendNodeTarget(deps, tabId, currentState, target) {
@@ -317,9 +355,9 @@
     return { point, insideViewport };
   }
 
-  async function performBackendFocusAction(deps, input, send, action, params, backendNodeId, state) {
+  async function performBackendFocusAction(deps, perform, send, action, params, backendNodeId, state) {
     if (action === "press") {
-      await input.performWithSend(send, "press", { key: boundedBackendKey(params.key) || "Enter" });
+      await perform("press", { key: boundedBackendKey(params.key) || "Enter" });
       return {};
     }
     if (action === "check" || action === "uncheck") {
@@ -327,20 +365,20 @@
       const checked = await backendNodeCheckedState(send, backendNodeId);
       deps.throwIfCancelled(state);
       if (checked === desired) return { noInputRequired: true };
-      await input.performWithSend(send, "press", { key: "Space" });
+      await perform("press", { key: "Space" });
       return { noInputRequired: false };
     }
     if (action === "submit") {
-      await input.performWithSend(send, "press", { key: "Enter" });
+      await perform("press", { key: "Enter" });
       return {};
     }
     const text = boundedBackendText(params.value);
     if (action === "type_text") {
-      await input.performWithSend(send, "type_text", { text });
+      await perform("type_text", { text });
       return {};
     }
     if (action === "fill") {
-      await input.performWithSend(send, "fill_text", { text, selectAllKey: selectAllShortcut() });
+      await perform("fill_text", { text, selectAllKey: selectAllShortcut() });
       return {};
     }
     throw new Error("unsupported snapshot backend focus action");
@@ -413,6 +451,11 @@
     const width = exactPositiveFiniteNumber(viewport.clientWidth ?? viewport.width);
     const height = exactPositiveFiniteNumber(viewport.clientHeight ?? viewport.height);
     if (width === null || height === null) return null;
+    for (const [field, expected, tolerance] of [["scale", 1, 0.001], ["offsetX", 0, 0.5], ["offsetY", 0, 0.5]]) {
+      if (viewport[field] !== undefined && (!Number.isFinite(viewport[field]) || Math.abs(viewport[field] - expected) > tolerance)) {
+        throw new Error("snapshot_backend_target_changed_before_dispatch");
+      }
+    }
     return point.x >= 0 && point.y >= 0 && point.x < width && point.y < height;
   }
 
@@ -442,7 +485,7 @@
       const left = expected?.[key];
       const right = current?.[key];
       if (typeof left !== "number" || typeof right !== "number"
-          || !Number.isFinite(left) || !Number.isFinite(right) || Math.abs(left - right) > 0.5) return false;
+          || !Number.isFinite(left) || !Number.isFinite(right) || Math.abs(left - right) > (key === "scale" ? 0.001 : 0.5)) return false;
     }
     return true;
   }

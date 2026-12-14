@@ -98,6 +98,17 @@ try {
   assert.equal(failedCleanup.errorClass, "permission_denied", "terminal cleanup failure lost its bounded error classification");
   assert.equal(failedCleanupStatus.artifact_cleanup_pending, true, "terminal cleanup failure was not persisted as pending");
   assert.equal(failedCleanupStatus.artifact_cleanup_error_class, "permission_denied", "terminal cleanup error class was not persisted");
+  for (const [reason, expected] of [["ENOENT", "not_found"], ["exceeds", "storage_limit"], ["other", "persistence_failed"]]) {
+    const attempt = scrubTerminalJobArtifacts(failedCleanupDir, failedCleanupStatus, {
+      removeArtifact() { throw new Error(reason); },
+    });
+    assert.deepEqual(attempt, { scrubbed: false, errorClass: expected, failureCount: 4 });
+    assert.equal(failedCleanupStatus.artifact_cleanup_error_class, expected);
+  }
+  assert.throws(() => assertTerminalJobEvidence(dir, { ...status, job_id: "other" }), /does not match its directory/);
+  assert.throws(() => assertTerminalJobEvidence(dir, { ...status, finished_at: "2027" }), /status changed/);
+  assert.throws(() => assertTerminalJobEvidence(dir, { ...status, result_persisted: false,
+    terminal_record_error_class: "storage_limit", finished_at: "2026-02-30T00:00:00Z" }), /failure evidence/);
   console.log("managed-job terminal evidence cache generation test ok");
 } finally {
   rmSync(root, { recursive: true, force: true });

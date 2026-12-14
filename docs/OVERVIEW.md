@@ -96,7 +96,7 @@ The local browser broker binds only to loopback and authenticates the packaged e
 
 The extension controls the Chromium profile into which it is loaded. Machine Bridge does not launch, isolate, or prove the identity of that profile. Browser cookies, sessions, tabs, and page content therefore remain part of the local user's browser authority.
 
-Computer Use is a higher-level state/verification layer over these existing browser and application backends, not a second automation engine. `computer_observe` publishes bounded process-local snapshot authority with semantic evidence and optional native image content; `computer_act` consumes the exact snapshot once, revalidates the target, dispatches no more than once, and returns post-state plus separate dispatch/effect settlement. Snapshot-bound points never become caller-supplied raw CDP or unrestricted pixel APIs.
+Computer Use is a higher-level state/verification layer over these existing browser and application backends, not a second automation engine. `computer_observe` publishes bounded process-local snapshot authority with semantic evidence and optional native image content; `computer_act` consumes the exact snapshot once, revalidates the target and returns post-state plus separate dispatch/effect settlement. A snapshot can authorize at most one mutation; staged form apply obtains fresh snapshots between individually verified actions. Snapshot-bound points never become caller-supplied raw CDP or unrestricted pixel APIs.
 
 ## Verification layers
 

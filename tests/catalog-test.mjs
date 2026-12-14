@@ -60,6 +60,10 @@ const JSON_SCHEMA_TYPES = new Set(["object", "array", "string", "number", "integ
 const taggedTool = tagToolSchemaGeneration({ description: "Example tool." }, 49);
 assert(taggedTool.description === "Example tool. Tool schema generation 49.", "tool schema generation marker is missing or malformed");
 assert(tagToolSchemaGeneration(taggedTool, 49) === taggedTool, "tool schema generation tagging is not idempotent");
+const observedProperties = catalog.find(tool => tool.name === "computer_observe").outputSchema.properties;
+strictAssert.equal(observedProperties.set_of_marks.type, "array");
+strictAssert.equal(observedProperties.set_of_marks_svg.type, "string");
+strictAssert.equal(observedProperties.set_of_marks_omitted_reason.type, "string");
 const activationSchema = catalog.find((tool) => tool.name === "resolve_task_capabilities").inputSchema.properties.activate_tool_groups.items;
 assert(JSON.stringify([...activationSchema.enum].sort()) === JSON.stringify(Object.keys(PROGRESSIVE_TOOL_GROUPS).sort()), "legacy activation syntax no longer matches group metadata");
 assert(CORE_CORNERSTONE_TOOL_NAMES.has("resolve_task_capabilities"), "tool resolver is missing from the core metadata");

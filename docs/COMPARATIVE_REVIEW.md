@@ -8,7 +8,7 @@ The bridge remains an execution and authority boundary without an embedded model
 
 ## Pinned project comparison
 
-The Decision column records design intent, not implementation status. Only `AGENTS.override.md`/`AGENTS.md` are discovered by default; other instruction files require `instruction_files`.
+Decisions record design intent. See [instruction-file status](#instruction-file-decision-status) for what ships.
 
 | Project snapshot | Documentation signal | Decision for Machine Bridge |
 | --- | --- | --- |
@@ -68,13 +68,17 @@ The Decision column records design intent, not implementation status. Only `AGEN
 
 Only `AGENTS.override.md` and `AGENTS.md` are discovered. `CLAUDE.md`, `GEMINI.md`, `.goosehints`, `.clinerules`, `.roorules`, and `.continuerules` appear in the pinned table as design intent only and are not read by `agent_context`.
 
-## Rolling-current maintenance observations — 2026-10-26
+## Focused comparison — 2026-12-14
 
-The 51-project table above is the reproducible **2026-10-21 pinned snapshot**. The notes below are rolling maintenance observations from official upstream pages as of 2026-10-26. They do **not** add to the 51-project count, replace the pinned SHAs, imply a fresh source/security audit, or transfer upstream benchmark results.
+- [Playwright locators](https://playwright.dev/docs/locators) and [Stagehand](https://docs.stagehand.dev/v3/basics/observe) separate targeting from input. [ClickWise](https://arxiv.org/abs/2612.11116) distinguishes visible from actionable controls. We bind one button to its row header and recheck both at dispatch.
+- [HCU](https://arxiv.org/abs/2610.41432) and [CUACoda](https://www.alphaxiv.org/abs/2612.computer-use-agents-perception-action) support selective evidence. [WeaveBench](https://aclanthology.org/2026.emnlp-main.658/) and [MacAgentBench](https://aclanthology.org/2026.emnlp-main.2451/) motivate checking intermediate states and actual artifacts, not counting clicks as task success or claiming leaderboard scores.
+- [Token Meter](https://splunk.github.io/token-meter/), [RepoSpend](https://github.com/mehmetdemircs/RepoSpend#models), [OpenRouter Activity](https://openrouter.ai/blog/announcements/activity-dashboard/) and [Langfuse](https://langfuse.com/docs/observability/features/token-and-cost-tracking) motivate linked model and time views with visible coverage. [ccusage](https://ccusage.com/guide/json-output) provides focused daily exports; [OpenTelemetry](https://github.com/open-telemetry/semantic-conventions-genai/blob/main/docs/gen-ai/client-inference.md) distinguishes totals and token subsets. No private logs, estimates or quota inference.
 
-- **Microsoft AutoGen:** the current repository README marks the project archived and no longer maintained by Microsoft, and directs new users to Microsoft Agent Framework. The pinned AutoGen row remains useful only as a historical design reference.
-- **Gemini CLI:** the current stable release is v0.65.0 (2026-10-20), with workspace-security and session-resilience changes including read-only settings in untrusted folders and stronger resumed-session integrity. Current nightly releases continue to change cancellation, sandbox/IDE bridging, and atomic-write behavior; these moving observations are not substituted for the pinned comparison.
-- **Pydantic AI:** v2.61.0 (2026-10-23) is the current listed release. Recent v2.58.0/v2.59.0 security fixes around MCP telemetry and attacker-controlled web-fetch processing reinforce the bridge's existing rule that observability and fetched/tool content are not authority and must remain privacy- and resource-bounded.
+## Evidence-led hardening — 2026-12-14
+
+- [Playwright actionability](https://playwright.dev/docs/actionability), [BrowserGym](https://github.com/ServiceNow/BrowserGym) and [OSWorld](https://github.com/xlang-ai/OSWorld) distinguish a usable target from a passing task. [GroundGUI](https://arxiv.org/abs/2610.19100) includes refusal examples; [Time to Ground](https://arxiv.org/abs/2611.41659v2) measures accuracy against latency. Test positive and negative observations separately from dispatch counts and outcomes. Keep bounded waits; do not add forced input, model inference, or borrowed benchmark scores.
+- [ccusage](https://github.com/ccusage/ccusage), [Langfuse](https://github.com/langfuse/langfuse) and [OpenTelemetry](https://github.com/open-telemetry/semantic-conventions-genai/blob/main/docs/gen-ai/client-inference.md) inform time/model views and metric normalization. Keep reported and known-only totals distinct, preserve nil fields, and do not turn overlapping Anthropic team membership into spend or token estimates.
+- [Node test events](https://nodejs.org/api/test.html#class-testsstream) distinguish skipped cases from passes. [SLSA provenance](https://slsa.dev/spec/v1.2/build-provenance) separates source evidence from artifact identity. Apply these distinctions to local receipts, not as a claim of certified provenance.
 
 ## Adopted changes and synthesis
 

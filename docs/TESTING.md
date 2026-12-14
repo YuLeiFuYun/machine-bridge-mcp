@@ -82,7 +82,7 @@ The production thirty-minute relay grace is fixed rather than depending on shell
 None of these mechanisms claims to defeat explicit sleep, lid-close sleep, or battery-mode system sleep; those still invalidate the usefulness of a live-machine verification run.
 
 Successful child-task stdout/stderr is intentionally suppressed so a long green plan does not overwhelm an MCP response or hide the final status behind host truncation.
-Progress and timing remain visible.
+Progress and timing remain visible. Both output modes distinguish required cases that ran from skips. Full and platform CI require Chromium for the isolated usage and Computer Use fixtures; full also needs loopback for Worker and OAuth integration. An optional local skip is not a pass. Required browser cases are matched by exact test file and name. On macOS the required native Swift scenario must explicitly run; an absent scenario does not count.
 A failed task returns bounded head/tail diagnostics for both streams.
 Set `MBM_CHECK_VERBOSE=1` only when an operator explicitly needs live child output; verbose mode can be large and should be run through a process session when used remotely.
 
@@ -204,7 +204,8 @@ This guide does not duplicate every assertion or maintain a second historical te
 | Files and state | `test:platform-unit`, `test:policy`, `test:files-git` | Lossless filesystem identity, bounded descriptor reads, symlink/hard-link denial, optimistic mutation, canonical collision rejection, no-overwrite publication, exact-generation rollback/removal and preservation of replacements. |
 | Processes and resources | `test:runtime`, `test:process-resource`, `full-access:test` | Literal argv, private execution roots, admission/lease lifetime, descendant termination, PID-reuse denial, child-error-before-close ownership and cleanup after terminal persistence. CPU/memory/network isolation remains reported as unenforced unless an actual OS boundary exists. |
 | Git | `test:files-git`, `test:runtime` | Filesystem-first metadata authorization, linked-worktree/alternate containment, bounded subprocesses, literal pathspecs, staged-only commits, hook/signing suppression, in-progress-operation refusal and compare-and-swap ref updates. |
-| Browser and Computer Use | `browser-bridge:test`, `browser-page-automation:test`, `test:browser-unit` | Pairing/authentication, current socket/tab/frame ownership, renderer lease expiry/cancellation before mutation, one-shot snapshot identity, actionability, mutation uncertainty, output bounds and secret suppression. See the opt-in live checks below. |
+| Browser and Computer Use | `browser-bridge:test`, `browser-page-automation:test`, `test:browser-unit`, `test:apps-computer` | Pairing/authentication, current socket/tab/frame ownership, renderer lease expiry/cancellation before mutation, one-shot snapshot identity, actionability, mutation uncertainty, output bounds and secret suppression. See the opt-in live checks below. |
+| Model usage report | `test:runtime` | Source normalization and deduplication, known-vs-missing totals, time filters, and isolated Chromium checks for the generated offline report. |
 | Native trust and SSH | `test:platform-unit` | Root/session provenance, replay/expiry rejection, bounded native input, generation-bound cache/tamper handling, real key correspondence, private permissions and identity-bound rollback. Ordinary fixtures never enroll a real Secure Enclave key. |
 | Runtime and services | `self-test`, `test:runtime` | Startup/takeover, ambiguous provider state, serialized service ownership, exact-version convergence, verified shutdown before releasing daemon ownership, reserved diagnostic capacity and primary-first cleanup errors. Injected platforms do not replace their provider matrix. |
 | Package and publication | `package:test`, `install:test`, `consumer-security:test` | Exact tarball identity, modes/links/inventory, ordinary consumer installation, dependency audit/SBOM, immutable release evidence, publication reconciliation and no claim of failure after confirmed success merely because cleanup warned. |
@@ -507,6 +508,8 @@ They require bounded in-memory pending-call admission, current per-request metad
 
 The browser suite covers the final bootstrap and already-paired authentication contracts end to end: process-owned ephemeral pairing listener, fragment stripping before extension messaging, init-HMAC-before-pending-allocation, server proof before WebSocket upgrade, one-time proof consumption, replay idempotence, exact current schema-3/auth-2 persisted-state validation, and fail-closed rejection of retired or incomplete pairing migration state.
 `test:browser-unit`, and `browser-bridge:test` are all in the fast plan.
+The browser pairing check distinguishes Chromium’s cached document URL from the current tab: a removed fragment may be recognized as belonging to that document only when the current URL is clean and the cached bootstrap matches.
+
 The CLI pairing regression specifically requires `browser setup` to open the same ephemeral fragment bootstrap used by the MCP pair action while keeping its printed `pairing_url` sanitized, and requires opener failure to close the listener.
 
 Browser page-action timing also has an explicit background-throttling regression.

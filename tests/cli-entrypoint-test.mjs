@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { registerHooks } from "node:module";
 import { createServer } from "node:http";
 import { PassThrough } from "node:stream";
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -185,7 +186,25 @@ try {
 }
 // Help must describe every registered command, including service aliases. Option
 // validation and dispatch are separate registries with an explicit parity check.
-const { CLI_COMMAND_NAMES } = await import("../src/local/cli/cli.mjs");
+const loadedUsageViews = [];
+const traceUsageViews = registerHooks({
+  load(url, context, nextLoad) {
+    if (/\/src\/local\/cli\/usage-[^/]+\.mjs$/u.test(url)) loadedUsageViews.push(url);
+    return nextLoad(url, context);
+  },
+});
+const { CLI_COMMAND_NAMES } = await import("../src/local/cli/cli.mjs").finally(() => traceUsageViews.deregister());
+assert(loadedUsageViews.length === 0, "ordinary CLI startup loaded model usage report views");
+const usageInput = mkdtempSync(join(tmpdir(), "mbm-cli-entrypoint-usage-"));
+try {
+  const input = join(usageInput, "response.json");
+  writeFileSync(input, JSON.stringify({ object: "response", created_at: 1789300800, model: "gpt-5-mini",
+    usage: { input_tokens: 8, output_tokens: 2, total_tokens: 10 } }));
+  const usage = run(["usage", "--input", input, "--strict", "--json"]);
+  assert(usage.status === 0 && JSON.parse(usage.stdout).totals.total_tokens === 10, "lazy usage handler did not report the synthetic input");
+} finally {
+  rmSync(usageInput, { recursive: true, force: true });
+}
 const { CLI_OPTION_COMMANDS } = await import("../src/local/cli/cli-activate.mjs");
 assert(JSON.stringify([...CLI_COMMAND_NAMES].sort()) === JSON.stringify([...CLI_OPTION_COMMANDS].sort()),
   "CLI handlers and option registry disagree");

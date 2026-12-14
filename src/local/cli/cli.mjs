@@ -58,6 +58,7 @@ const COMMAND_HANDLERS = new Map([
   ["stdio", stdioCommand],
   ["client-config", clientConfigCommand],
   ["status", statusCommand],
+  ["usage", async args => (await import("./usage-report.mjs")).usageCommand(args)],
   ["doctor", doctorCommand],
   ["verify", verifyCommand],
   ["pair", pairCommand],
@@ -810,6 +811,10 @@ Commands:
   service stop      Stop the installed autostart service
   service uninstall Remove only the autostart entry
   status            Print redacted local profile state and Worker health
+  usage             Analyze model tokens from explicitly supplied API or ccusage daily exports (--input FILE, repeatable)
+                    ccusage daily requires --source-timezone IANA; --timezone sets the report display zone
+                    --from DATE --to DATE (exclusive), --bucket hour|day|month, --model ID
+                    --json | --html, --lang en|zh-CN, --strict (exit 1 on import errors)
   doctor            Check Node, cf, Cloudflare login, Worker health, resource-coordinator state
                     (--repair-resource-coordinator repairs multiply-linked coordinator state)
   verify            Fast read-only local readiness and catalog digest check (--workspace PATH, --state-dir DIR, --json)

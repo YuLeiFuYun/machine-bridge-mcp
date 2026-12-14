@@ -23,7 +23,11 @@ export function requiredComputerActRemainingTimeoutSeconds(deadline, maximumSeco
 export function requiredComputerObserveRemainingTimeoutSeconds(deadline, maximumSeconds) {
   const remainingSeconds = computerUseRemainingTimeoutSeconds(deadline, maximumSeconds);
   if (remainingSeconds > 0) return remainingSeconds;
-  throw new BridgeError("timeout", "computer observation timed out before semantic capture completed", {
+  throw computerObserveDeadlineError();
+}
+
+export function computerObserveDeadlineError() {
+  return new BridgeError("timeout", "computer observation deadline exhausted", {
     details: { reason: "computer_observe_deadline_exhausted", side_effects_started: false },
   });
 }
@@ -63,11 +67,27 @@ export function validateExpectationPrerequisites(expectation, observation, postS
   }
 }
 
+export function browserWaitMatched(result, tabId) {
+  if (result?.ok !== true || (result.tab_id !== undefined && result.tab_id !== tabId)) return false;
+  const condition = result.condition;
+  return condition === undefined || (condition?.matched === true && condition.url_matched === true);
+}
+
 export function normalizeExpectation(surface, action, target, raw) {
-  let value = raw === undefined || raw === null ? defaultExpectation(surface, action, target) : raw;
-  if (!value) return null;
+  const required = defaultExpectation(surface, action, target);
+  let value = raw ?? required;
+  if (value === null) return null;
   if (typeof value !== "object" || Array.isArray(value)) throw new BridgeError("invalid_request", "expect must be an object");
-  value = enforceRequiredActionExpectation(surface, action, target, value);
+  if (surface === "application" && value.target_value_matches !== undefined) {
+    if (action !== "set_value") throw new BridgeError("invalid_request", "expect.target_value_matches is only valid for application set_value");
+    if (target?.element?.sensitive === true) throw new BridgeError("invalid_request", "expect.target_value_matches is unavailable for sensitive application targets");
+  }
+  for (const [key, expected] of Object.entries(required || {})) {
+    if (value[key] !== undefined && value[key] !== expected) {
+      throw new BridgeError("invalid_request", `${surface} ${action} requires expect.${key}=${expected}`);
+    }
+  }
+  value = { ...value, ...required };
   const output = surface === "browser" ? normalizeBrowserExpectation(value, target) : normalizeApplicationExpectation(value, target);
   if (!Object.keys(output).length) throw new BridgeError("invalid_request", "expect must contain at least one condition");
   return output;
@@ -81,47 +101,8 @@ function defaultExpectation(surface, action, target) {
   if (surface === "application" && action === "check" && target?.kind === "ref") return { target_checked: true };
   if (surface === "application" && action === "uncheck" && target?.kind === "ref") return { target_checked: false };
   if (surface === "application" && action === "set_value" && target?.kind === "ref" && target.element?.sensitive !== true) return { target_value_matches: true };
-  if (surface === "application" && action === "click") return applicationIntrinsicClickExpectation(target);
+  if (surface === "application" && action === "click") return applicationIntrinsicClickExpectation(applicationVerificationTarget(target)?.element);
   return null;
-}
-
-function enforceRequiredActionExpectation(surface, action, target, value) {
-  if (surface === "browser" && (action === "check" || action === "uncheck")) {
-    const required = action === "check" ? "checked" : "unchecked";
-    if (value.target_state !== undefined && (typeof value.target_state !== "string" || value.target_state !== required)) {
-      throw new BridgeError("invalid_request", `browser ${action} requires expect.target_state=${required}`);
-    }
-    return { ...value, target_state: required };
-  }
-  if (surface === "application" && (action === "focus" || action === "keystroke") && target?.kind === "ref") {
-    if (value.target_focused !== undefined && value.target_focused !== true) {
-      throw new BridgeError("invalid_request", `application ${action} requires expect.target_focused=true`);
-    }
-    return { ...value, target_focused: true };
-  }
-  if (surface === "application" && (action === "check" || action === "uncheck") && target?.kind === "ref") {
-    const required = action === "check";
-    if (value.target_checked !== undefined && value.target_checked !== required) {
-      throw new BridgeError("invalid_request", `application ${action} requires expect.target_checked=${required}`);
-    }
-    return { ...value, target_checked: required };
-  }
-  if (surface === "application" && value.target_value_matches !== undefined && action !== "set_value") {
-    throw new BridgeError("invalid_request", "expect.target_value_matches is only valid for application set_value");
-  }
-  if (surface === "application" && action === "set_value" && target?.kind === "ref") {
-    if (target.element?.sensitive === true) {
-      if (value.target_value_matches !== undefined) {
-        throw new BridgeError("invalid_request", "expect.target_value_matches is unavailable for sensitive application targets");
-      }
-      return value;
-    }
-    if (value.target_value_matches !== undefined && value.target_value_matches !== true) {
-      throw new BridgeError("invalid_request", "application set_value requires expect.target_value_matches=true");
-    }
-    return { ...value, target_value_matches: true };
-  }
-  return value;
 }
 
 function normalizeBrowserExpectation(value, target) {
@@ -173,7 +154,7 @@ function assertExpectationKeys(value, allowed, surface) {
 
 function hasApplicationTargetExpectation(value) {
   return ["target_exists", "target_enabled", "target_focused", "target_checked", "target_selected", "target_expanded", "target_value_matches"]
-    .some((key) => key in value);
+    .some((key) => Object.hasOwn(value, key));
 }
 
 export function applicationVerificationTarget(target) {
@@ -186,9 +167,7 @@ function applicationElementRole(element) {
   return typeof element?.role === "string" ? element.role.trim().toLowerCase() : "";
 }
 
-function applicationIntrinsicClickExpectation(target) {
-  const semantic = applicationVerificationTarget(target);
-  const element = semantic?.element || null;
+function applicationIntrinsicClickExpectation(element) {
   const role = applicationElementRole(element);
   if (role === "axcheckbox" && typeof element?.checked === "boolean") return { target_checked: !element.checked };
   if (role === "axradiobutton" && typeof element?.checked === "boolean") return { target_checked: true };
@@ -210,6 +189,26 @@ export function validateApplicationStateActionTarget(action, element) {
       details: { reason: "application_checked_state_unavailable" },
     });
   }
+}
+
+export function applicationControlIdentityContinues(original, current) {
+  return Boolean(original && current) && ["role", "subrole", "sensitive"].every((key) => original[key] === current[key]);
+}
+
+export function applicationTargetStateContinues(action, target, current) {
+  const original = target.element;
+  if (current?.enabled !== true || original?.enabled !== true) return false;
+  if (!applicationControlIdentityContinues(original, current)
+      || ["identifier", "name", "title"].some((key) => original[key] !== current[key])) return false;
+  if (action === "key_press" || action === "keystroke") {
+    return typeof original.focused === "boolean" && original.focused === current.focused;
+  }
+  if (action === "click") {
+    const expected = applicationIntrinsicClickExpectation(original);
+    if (expected?.target_checked !== undefined) return original.checked === current.checked;
+    if (expected?.target_expanded !== undefined) return original.expanded === current.expanded;
+  }
+  return true;
 }
 
 export function applicationStateActionTargetSupported(action, element) {
@@ -258,11 +257,21 @@ export function validateBrowserObservationForSnapshot(captured) {
   if (typeof captured.semantic.frames_truncated !== "boolean") throw new Error("browser observation truncation evidence is invalid");
   if (captured.semantic.frames === undefined) return;
   if (!Array.isArray(captured.semantic.frames)) throw new Error("browser observation semantic frames are invalid");
+  const seenFrames = new Set();
   for (const frame of captured.semantic.frames) {
     if (!frame || typeof frame !== "object" || Array.isArray(frame) || !Number.isSafeInteger(frame.frame_id) || frame.frame_id < 0) {
       throw new Error("browser observation frame authority is invalid");
     }
     if (typeof frame.truncated !== "boolean") throw new Error("browser observation truncation evidence is invalid");
+    if (!Array.isArray(frame.elements)) throw new Error("browser observation frame elements are invalid");
+    if (seenFrames.has(frame.frame_id)) throw new Error("browser observation frame authority is ambiguous");
+    seenFrames.add(frame.frame_id);
+    const refs = new Set();
+    for (const element of frame.elements) {
+      if (!element?.ref) continue;
+      if (refs.has(element.ref)) throw new Error("browser observation frame ref is ambiguous");
+      refs.add(element.ref);
+    }
     if (frame.document === undefined) continue;
     if (!frame.document || typeof frame.document !== "object" || Array.isArray(frame.document)) {
       throw new Error("browser observation frame authority is invalid");
@@ -328,13 +337,19 @@ export function browserSemanticContent(observation, includeAccessibility) {
   };
 }
 
+export function completeBrowserFrameCoverage(semantic, frame) {
+  return semantic?.frames_truncated === false && semantic.selection?.candidate_truncated !== true
+    && semantic.selection?.query_search_exhaustive !== false && frame?.truncated === false
+    && frame.document?.scan_truncated !== true && frame.document?.focus_query_search_exhaustive !== false;
+}
+
 export function comparableSemanticCoverage(before, after, beforePrivateState, afterPrivateState) {
   if (before.surface === "browser") {
-    return [before, after].every((observation) => observation.semantic?.frames_truncated === false
-      && Array.isArray(observation.semantic.frames)
-      && observation.semantic.frames.every((frame) => frame.truncated === false && frame.document?.scan_truncated !== true))
-      && [before, after].every((observation) => !observation.semantic?.accessibility
-        || observation.semantic.accessibility.available === false || observation.semantic.accessibility.truncated !== true);
+    const ax = [before, after].map(({ semantic }) => semantic?.accessibility?.available === false ? null : semantic?.accessibility);
+    return Boolean(ax[0]) === Boolean(ax[1])
+      && ax.every((tree) => !tree || (tree.truncated !== true && (tree.failed_frame_count ?? 0) === 0))
+      && [before, after].every(({ semantic }) => Array.isArray(semantic?.frames) && semantic.frames.length > 0
+        && semantic.frames.every((frame) => completeBrowserFrameCoverage(semantic, frame)));
   }
   return before.semantic?.truncated === false && after.semantic?.truncated === false
     && before.capture?.window_coherent === after.capture?.window_coherent

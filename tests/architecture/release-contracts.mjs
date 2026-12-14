@@ -865,7 +865,7 @@ if (!runtimeSelfTestSource.includes("const SELF_TEST_RESOURCE_WAIT_MS = 10_000")
 if (!hasSemanticImport(fullAccessSource, "../jobs/terminal-base.mjs") || fullAccessSource.includes("TERMINAL_JOB_STATES")) {
   throw new Error("full-access diagnostic regained a divergent managed-job terminal-state enum");
 }
-for (const required of ["SPARSE_PROGRESS_TASKS", "local self-test phase started:", "local self-test phase completed:", "sparseLineForwarder"]) {
+for (const required of ["SPARSE_PROGRESS_TASKS", "local self-test phase started:", "local self-test phase completed:", "progressPrefixes?.some", "boundedLines"]) {
   if (!coverageCheckRunnerSource.includes(required)) throw new Error(`check runner lost sparse self-test phase observability: ${required}`);
 }
 const verificationEnvironmentSource = readFileSync(join(root, "scripts", "lib", "verification.mjs"), "utf8");
