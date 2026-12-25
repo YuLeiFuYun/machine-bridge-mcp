@@ -8,8 +8,8 @@
     "npm": ">=12.0.0"
   },
   "dependencies": {
-    "cf": "1.1.0",
-    "wrangler": "4.173.1"
+    "cf": "1.3.0",
+    "wrangler": "4.176.2"
   },
   "overrides": {
     "sharp": "0.35.5",
